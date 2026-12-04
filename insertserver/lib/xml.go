@@ -137,9 +137,9 @@ Reads an RBXMX stream and returns its structured representation.
 	    RBXM  - Parsed model tree.
 	    error - Non-nil if the stream is malformed or unsupported.
 */
-func ParseXML(data string) (*RBXM, error) {
+func ParseXML(data []byte) (*RBXM, error) {
 	var doc XMLRoot
-	if err := xml.Unmarshal([]byte(data), &doc); err != nil {
+	if err := xml.Unmarshal(data, &doc); err != nil {
 		return nil, err
 	}
 

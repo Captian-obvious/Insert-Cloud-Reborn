@@ -124,14 +124,14 @@ Reads an RBXM/RBXMX stream and returns its structured representation.
 	    RBXM  - Parsed model tree.
 	    error - Non-nil if the stream is malformed or unsupported.
 */
-func Parse(data string) (*RBXM, error) {
+func Parse(data []byte) (*RBXM, error) {
 	if len(data) > (maxFileSizeMiB * 1024 * 1024) {
 		return nil, fmt.Errorf("File size is too large (exceeds %d MiB), please load a smaller file", maxFileSizeMiB)
 	}
 	if len(data) < len(xmlprefixthing) {
 		return nil, fmt.Errorf("%s", "File has no or too little data.")
 	}
-	rawData := newStream([]byte(data), false)
+	rawData := newStream(data, false)
 	if rawData.ReadAsString(len(xmlprefixthing), false) == xmlprefixthing || rawData.ReadAsString(len(xmlprefixthing2), false) == xmlprefixthing2 {
 		fmt.Println("Detected RBXMX file, switching to RBXMX parser...")
 		return ParseXML(data)
@@ -227,5 +227,5 @@ func ParseFile(path string) (*RBXM, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s", "Failed to read file: "+err.Error())
 	}
-	return Parse(string(content))
+	return Parse(content)
 }

@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -81,7 +82,7 @@ var lastConfigReload int64
 var lastBatchLog int64
 var CONFIG_FILE_PATH string = os.Getenv("CONFIG_FILE_PATH")
 var STARTED_AT time.Time
-var BLOCKED_ASSET_IDS map[float64]struct{}
+var BLOCKED_ASSET_IDS sync.Map
 var tr *http.Transport = &http.Transport{
 	MaxIdleConns:          200,
 	MaxIdleConnsPerHost:   200,
@@ -296,21 +297,21 @@ func get_asset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
 	data := fetchAssetData(assetId, version, placeId, assetType, w, r, "")
-	if data == "" {
+	if data == nil {
 		return
 	}
 	switch assetType {
 	case "Audio":
 		w.Header().Set("Content-Type", "audio/ogg")
-		fmt.Fprint(w, data)
+		w.Write(data)
 		return
 	case "Image":
 		w.Header().Set("Content-Type", "image/png")
-		fmt.Fprint(w, data)
+		w.Write(data)
 		return
 	case "Mesh":
 		w.Header().Set("Content-Type", "text/plain")
-		fmt.Fprint(w, data)
+		w.Write(data)
 	default:
 		ParseRBXM(w, data, assetId, version)
 	}
@@ -331,7 +332,7 @@ func get_asset_v2(w http.ResponseWriter, r *http.Request) {
 	version := query.Get("version")
 	w.Header().Set("Content-Type", "application/json")
 	data := fetchAssetData(assetId, version, placeId, "Model", w, r, "")
-	if data == "" {
+	if data == nil {
 		return
 	}
 	ParseRBXM(w, data, assetId, version)
@@ -352,21 +353,21 @@ func get_asset_old(w http.ResponseWriter, r *http.Request) {
 	version := query.Get("version")
 	assetType := query.Get("type")
 	data := fetchAssetData(assetId, version, placeId, assetType, w, r, "")
-	if data == "" {
+	if data == nil {
 		return
 	}
 	switch assetType {
 	case "Audio":
 		w.Header().Set("Content-Type", "audio/ogg")
-		fmt.Fprint(w, data)
+		w.Write(data)
 		return
 	case "Image":
 		w.Header().Set("Content-Type", "image/png")
-		fmt.Fprint(w, data)
+		w.Write(data)
 		return
 	default:
 		w.Header().Set("Content-Type", "text/plain")
-		fmt.Fprint(w, data)
+		w.Write(data)
 	}
 }
 
@@ -481,7 +482,9 @@ func ParseHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	assetDataRaw, err := base64.StdEncoding.DecodeString(string(content))
+	decoded := make([]byte, base64.StdEncoding.DecodedLen(len(content)))
+	n, err := base64.StdEncoding.Decode(decoded, content)
+	decoded = decoded[:n]
 	if err != nil {
 		w.WriteHeader(500)
 		json.NewEncoder(w).Encode(ApiError{
@@ -514,7 +517,7 @@ func ParseHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}()
-	rbxm, err := lib.Parse(string(assetDataRaw))
+	rbxm, err := lib.Parse(decoded)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(ApiError{
@@ -529,13 +532,12 @@ func ParseHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	jsonData := OutputRBXM{
+	err = json.NewEncoder(w).Encode(OutputRBXM{
 		Metadata:      rbxm.Metadata,
 		ClassCount:    rbxm.ClassCount,
 		InstanceCount: rbxm.InstanceCount,
 		Tree:          rbxm.Tree,
-	}
-	err = json.NewEncoder(w).Encode(jsonData)
+	})
 	if err != nil {
 		w.WriteHeader(500)
 		json.NewEncoder(w).Encode(ApiError{
@@ -655,7 +657,7 @@ func GetUptime() map[string]string {
 	}
 }
 
-func fetchAssetData(assetId string, version string, placeId string, assetType string, w http.ResponseWriter, r *http.Request, aMode string) string {
+func fetchAssetData(assetId string, version string, placeId string, assetType string, w http.ResponseWriter, r *http.Request, aMode string) []byte {
 	if assetType == "" {
 		assetType = "Model"
 	}
@@ -665,7 +667,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 			Error:        "Missing required query parameter \"placeId\"",
 			ResponseCode: 400,
 		})
-		return ""
+		return nil
 	}
 	_, err := strconv.ParseInt(placeId, 10, 0)
 	aidInt, err2 := strconv.ParseInt(assetId, 10, 0) // prevents injection attacks
@@ -675,12 +677,12 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 			Error:        "Invalid Parameters supplied",
 			ResponseCode: 400,
 		})
-		return ""
+		return nil
 	}
-	if _, blocked := BLOCKED_ASSET_IDS[float64(aidInt)]; blocked {
+	if _, blocked := BLOCKED_ASSET_IDS.Load(float64(aidInt)); blocked {
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, "")
-		return ""
+		return nil
 	}
 	if aMode == "" {
 		aMode = r.Header.Get("AuthMode")
@@ -693,7 +695,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 			Error:        "Invalid Parameters supplied",
 			ResponseCode: 400,
 		})
-		return ""
+		return nil
 	} else if aMode == "" {
 		if conf.ServerConfig.AuthenticationMode != "legacy" && API_KEY != "" {
 			USE_API_KEY = API_KEY
@@ -711,7 +713,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 				Error:        "Invalid Parameters supplied",
 				ResponseCode: 400,
 			})
-			return ""
+			return nil
 		}
 		aMode = "apikey"
 	} else if v, err := r.Cookie(".ROBLOSECURITY"); err == nil && v.Value != "" {
@@ -727,7 +729,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 				Error:        "Invalid Parameters supplied",
 				ResponseCode: 400,
 			})
-			return ""
+			return nil
 		}
 		aMode = "legacy"
 	}
@@ -745,7 +747,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 				Error:        "Invalid Parameters supplied",
 				ResponseCode: 400,
 			})
-			return ""
+			return nil
 		}
 		FINAL_URL = FINAL_URL + "/version/" + version
 	}
@@ -753,7 +755,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 		rawPath := filepath.Join(cachePath, "raw")
 		thedata, err := os.ReadFile(filepath.Join(rawPath, assetId+".rbxm"))
 		if err == nil {
-			return string(thedata)
+			return thedata
 		}
 	}
 	req, err := http.NewRequest("GET", FINAL_URL, nil)
@@ -763,7 +765,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 			Error:        "An error occured while constructing request",
 			ResponseCode: 500,
 		})
-		return ""
+		return nil
 	}
 	if aMode != "legacy" {
 		req.Header.Set("x-api-key", USE_API_KEY)
@@ -784,10 +786,10 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 			Error:        "Upstream server did not respond to request",
 			ResponseCode: 502,
 		})
-		return ""
+		return nil
 	}
 	defer res.Body.Close()
-	rets := ""
+	rets := []byte{}
 	verStr := "_" + version
 	if version == "" {
 		verStr = ""
@@ -866,7 +868,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 					ResponseCode: 429,
 				})
 			} else {
-				rets = string(thedata)
+				rets = thedata
 			}
 		} else {
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -888,28 +890,28 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 	return rets
 }
 
-func fetchAssetFromLocation(location string) (string, error) {
+func fetchAssetFromLocation(location string) ([]byte, error) {
 	req, err := http.NewRequest("GET", location, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", USER_AGENT)
 	res, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode == 200 {
 		resdata, err := io.ReadAll(res.Body)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		return string(resdata), nil
+		return resdata, nil
 	}
-	return "", fmt.Errorf("failed to fetch asset from location, status code: %d", res.StatusCode)
+	return nil, fmt.Errorf("failed to fetch asset from location, status code: %d", res.StatusCode)
 }
 
-func ParseRBXM(w http.ResponseWriter, data string, assetId string, version string) {
+func ParseRBXM(w http.ResponseWriter, data []byte, assetId string, version string) {
 	rawPath := filepath.Join(cachePath, "raw")
 	jsonPath := filepath.Join(cachePath, "json")
 	verStr := "_" + version
@@ -924,7 +926,7 @@ func ParseRBXM(w http.ResponseWriter, data string, assetId string, version strin
 			log.Println("failed to create cache file! " + err.Error())
 		} else {
 			defer file.Close()
-			file.WriteString(data)
+			file.Write(data)
 		}
 	}
 	if conf.ServerConfig.JSONCachingEnabled {
@@ -933,19 +935,19 @@ func ParseRBXM(w http.ResponseWriter, data string, assetId string, version strin
 		if err != nil {
 			log.Println("failed to read cache file! " + err.Error())
 		} else {
-			if data != string(thedata) {
+			if !bytes.Equal(data, thedata) {
 				log.Println("Cached file does not match fetched data, updating cache.")
 				file, err := os.Create(filepath.Join(rawPath, versionedAssetId+".rbxm"))
 				if err != nil {
 					log.Println("failed to create cache file! " + err.Error())
 				} else {
 					defer file.Close()
-					file.WriteString(data)
+					file.Write(data)
 				}
 			} else {
 				filedata, err := os.ReadFile(filepath.Join(jsonPath, versionedAssetId+".json"))
 				if err == nil {
-					fmt.Fprint(w, string(filedata))
+					w.Write(filedata)
 					return
 				}
 			}
@@ -983,13 +985,12 @@ func ParseRBXM(w http.ResponseWriter, data string, assetId string, version strin
 		})
 		return
 	}
-	jsonData := OutputRBXM{
+	jDat, err := json.Marshal(OutputRBXM{
 		Metadata:      rbxm.Metadata,
 		ClassCount:    rbxm.ClassCount,
 		InstanceCount: rbxm.InstanceCount,
 		Tree:          rbxm.Tree,
-	}
-	jDat, err := json.Marshal(jsonData)
+	})
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(ApiError{
@@ -1004,7 +1005,21 @@ func ParseRBXM(w http.ResponseWriter, data string, assetId string, version strin
 		})
 		return
 	}
-	jDatString := string(jDat)
+	if bytes.Contains(jDat, []byte("Model Parse Error")) || bytes.Contains(jDat, []byte("Roblox Studio — Recovery")) || bytes.Contains(jDat, []byte("MainModule")) { //honeypot, since no actual errors contain this
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(ApiError{
+			Error:        "Model Parse Error",
+			ResponseCode: 500,
+			Details: []ApiErrorDetailsStruct{
+				{
+					Error: "An error occurred while parsing the model. (nice try exploiter)",
+					Code:  -1,
+				},
+			},
+		})
+		return
+	}
+	w.Write(jDat)
 	if conf.ServerConfig.JSONCachingEnabled {
 		file, err := os.Create(filepath.Join(jsonPath, versionedAssetId+".json"))
 		if err != nil {
@@ -1014,7 +1029,6 @@ func ParseRBXM(w http.ResponseWriter, data string, assetId string, version strin
 			file.Write(jDat)
 		}
 	}
-	fmt.Fprint(w, jDatString)
 }
 
 func ReloadConfig(path string) error {
@@ -1047,9 +1061,9 @@ func ReloadConfig(path string) error {
 			continue
 		}
 	}
-	BLOCKED_ASSET_IDS = make(map[float64]struct{})
+	BLOCKED_ASSET_IDS = sync.Map{}
 	for i := 0; i < len(filterRulesAssetId); i++ {
-		BLOCKED_ASSET_IDS[filterRulesAssetId[i]] = struct{}{}
+		BLOCKED_ASSET_IDS.Store(filterRulesAssetId[i], struct{}{})
 	}
 	return nil
 }
