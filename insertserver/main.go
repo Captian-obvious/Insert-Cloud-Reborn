@@ -462,39 +462,25 @@ func ParseHandler(w http.ResponseWriter, r *http.Request) {
 	content, _ := io.ReadAll(r.Body)
 	matched, err := regexp.Match("^([A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$", content)
 	if err != nil {
-		w.WriteHeader(500)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Base64 validation failed.",
-			ResponseCode: 500,
-			Details: []ApiErrorDetailsStruct{
-				{
-					Error: string(err.Error()),
-					Code:  -1,
-				},
+		writeErrorWithDetails(w, "Base64 validation failed.", 500, []ApiErrorDetailsStruct{
+			{
+				Error: string(err.Error()),
+				Code:  -1,
 			},
 		})
 		return
 	} else if !matched {
-		w.WriteHeader(400)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Input is not valid Base64.",
-			ResponseCode: 400,
-		})
+		validationFailed(w)
 		return
 	}
 	decoded := make([]byte, base64.StdEncoding.DecodedLen(len(content)))
 	n, err := base64.StdEncoding.Decode(decoded, content)
 	decoded = decoded[:n]
 	if err != nil {
-		w.WriteHeader(500)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Failed to base64 decode data",
-			ResponseCode: 500,
-			Details: []ApiErrorDetailsStruct{
-				{
-					Error: string(err.Error()),
-					Code:  -1,
-				},
+		writeErrorWithDetails(w, "Failed to base64 decode data", 500, []ApiErrorDetailsStruct{
+			{
+				Error: string(err.Error()),
+				Code:  -1,
 			},
 		})
 		return
@@ -503,15 +489,10 @@ func ParseHandler(w http.ResponseWriter, r *http.Request) {
 		if r := recover(); r != nil {
 			fmt.Println("Recovered from panic:", r)
 			err := fmt.Errorf("panic: %v", r)
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Failed to parse data",
-				ResponseCode: 500,
-				Details: []ApiErrorDetailsStruct{
-					{
-						Error: "An unhandled error occurred! " + err.Error(),
-						Code:  -1,
-					},
+			writeErrorWithDetails(w, "An unhandled error occurred!", 500, []ApiErrorDetailsStruct{
+				{
+					Error: err.Error(),
+					Code:  -1,
 				},
 			})
 			return
@@ -519,15 +500,10 @@ func ParseHandler(w http.ResponseWriter, r *http.Request) {
 	}()
 	rbxm, err := lib.Parse(decoded)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Failed to parse data",
-			ResponseCode: 500,
-			Details: []ApiErrorDetailsStruct{
-				{
-					Error: string(err.Error()),
-					Code:  -1,
-				},
+		writeErrorWithDetails(w, "Failed to parse data", 500, []ApiErrorDetailsStruct{
+			{
+				Error: string(err.Error()),
+				Code:  -1,
 			},
 		})
 		return
@@ -539,15 +515,10 @@ func ParseHandler(w http.ResponseWriter, r *http.Request) {
 		Tree:          rbxm.Tree,
 	})
 	if err != nil {
-		w.WriteHeader(500)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Failed to json encode data",
-			ResponseCode: 500,
-			Details: []ApiErrorDetailsStruct{
-				{
-					Error: string(err.Error()),
-					Code:  -1,
-				},
+		writeErrorWithDetails(w, "Failed to json encode data", 500, []ApiErrorDetailsStruct{
+			{
+				Error: string(err.Error()),
+				Code:  -1,
 			},
 		})
 		log.Println("An error occured while JSONifying data: " + err.Error())
@@ -585,11 +556,7 @@ func LoggerHandler(w http.ResponseWriter, r *http.Request) {
 	switch logType {
 	case "asset":
 		if LogData.AssetId == "" || LogData.UserId == 0 {
-			w.WriteHeader(400)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Invalid Model Log Entry provided",
-				ResponseCode: 400,
-			})
+			writeError(w, "Invalid Model Log Entry provided", 400)
 			return
 		}
 		jobIdString := ""
@@ -605,11 +572,7 @@ func LoggerHandler(w http.ResponseWriter, r *http.Request) {
 		logString = fmt.Sprintf("[%s] User %s (%d) loaded asset %s (%s)%s", TIME_NOW.Format(time.RFC3339), escapeString(LogData.UserName), LogData.UserId, escapeString(LogData.AssetName), escapeString(LogData.AssetId), escapeString(jobIdString))
 	case "script":
 		if LogData.Source == "" || LogData.Timestamp == "" || LogData.UserId == 0 {
-			w.WriteHeader(400)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Invalid Script Log Entry provided",
-				ResponseCode: 400,
-			})
+			writeError(w, "Invalid Script Log Entry provided", 400)
 			return
 		}
 		jobIdString := ""
@@ -662,21 +625,13 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 		assetType = "Model"
 	}
 	if placeId == "" {
-		w.WriteHeader(400)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Missing required query parameter \"placeId\"",
-			ResponseCode: 400,
-		})
+		writeError(w, "Missing required query parameter \"placeId\"", 400)
 		return nil
 	}
 	_, err := strconv.ParseInt(placeId, 10, 0)
 	aidInt, err2 := strconv.ParseInt(assetId, 10, 0) // prevents injection attacks
 	if err != nil || err2 != nil || strings.Contains(assetType, "\r") || strings.Contains(assetType, "\n") {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Invalid Parameters supplied",
-			ResponseCode: 400,
-		})
+		validationFailed(w)
 		return nil
 	}
 	if _, blocked := BLOCKED_ASSET_IDS.Load(float64(aidInt)); blocked {
@@ -690,11 +645,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 	var USE_API_KEY string
 	var USE_LEGACY_AUTH string
 	if aMode != "" && (strings.Contains(aMode, "\r") || strings.Contains(aMode, "\n")) {
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Invalid Parameters supplied",
-			ResponseCode: 400,
-		})
+		validationFailed(w)
 		return nil
 	} else if aMode == "" {
 		if conf.ServerConfig.AuthenticationMode != "legacy" && API_KEY != "" {
@@ -708,11 +659,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 	if r.Header.Get("x-api-key") != "" { // the official way, but we also support legacy auth for backwards compatibility
 		USE_API_KEY = r.Header.Get("x-api-key")
 		if strings.Contains(USE_API_KEY, "\r") || strings.Contains(USE_API_KEY, "\n") {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Invalid Parameters supplied",
-				ResponseCode: 400,
-			})
+			validationFailed(w)
 			return nil
 		}
 		aMode = "apikey"
@@ -724,11 +671,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 		*/
 		USE_LEGACY_AUTH = v.Value
 		if strings.Contains(USE_LEGACY_AUTH, "\r") || strings.Contains(USE_LEGACY_AUTH, "\n") {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Invalid Parameters supplied",
-				ResponseCode: 400,
-			})
+			validationFailed(w)
 			return nil
 		}
 		aMode = "legacy"
@@ -742,11 +685,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 	if version != "" {
 		_, err3 := strconv.ParseInt(version, 10, 0) // prevents injection attacks
 		if err3 != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Invalid Parameters supplied",
-				ResponseCode: 400,
-			})
+			validationFailed(w)
 			return nil
 		}
 		FINAL_URL = FINAL_URL + "/version/" + version
@@ -760,11 +699,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 	}
 	req, err := http.NewRequest("GET", FINAL_URL, nil)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "An error occured while constructing request",
-			ResponseCode: 500,
-		})
+		writeError(w, "An error occured while constructing request", 500)
 		return nil
 	}
 	if aMode != "legacy" {
@@ -781,15 +716,11 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 	req.Header.Set("Accept", "application/json")
 	res, err := client.Do(req)
 	if err != nil {
-		w.WriteHeader(http.StatusBadGateway)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Upstream server did not respond to request",
-			ResponseCode: 502,
-		})
+		writeError(w, "Upstream server did not respond to request", 502)
 		return nil
 	}
 	defer res.Body.Close()
-	rets := []byte{}
+	var rets []byte = nil
 	verStr := "_" + version
 	if version == "" {
 		verStr = ""
@@ -799,34 +730,20 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 	case 200:
 		var data AssetLocationData
 		if err := json.NewDecoder(res.Body).Decode(&data); err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "An error occured while decoding",
-				ResponseCode: 500,
-			})
+			writeError(w, "An error occured while decoding", 500)
 			break
 		}
 		if len(data.Errors) > 0 {
 			errCode := data.Errors[0].Code
-			w.WriteHeader(errCode)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Could not fetch asset because api returned errors",
-				ResponseCode: errCode,
-				Details:      data.Errors,
-			})
+			writeErrorWithDetails(w, "Could not fetch asset because api returned errors", errCode, data.Errors)
 			break
 		}
 		rets, err = fetchAssetFromLocation(data.Location)
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "An error occured while fetching asset",
-				ResponseCode: 500,
-				Details: []ApiErrorDetailsStruct{
-					{
-						Code:  500,
-						Error: err.Error(),
-					},
+			writeErrorWithDetails(w, "An error occured while fetching asset", 500, []ApiErrorDetailsStruct{
+				{
+					Code:  500,
+					Error: err.Error(),
 				},
 			})
 			break
@@ -838,11 +755,7 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 			w.WriteHeader(res.StatusCode)
 			var details RobloxApiError
 			json.NewDecoder(res.Body).Decode(&details)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Could not fetch asset because api returned errors",
-				ResponseCode: res.StatusCode,
-				Details:      details.Errors,
-			})
+			writeErrorWithDetails(w, "Could not fetch asset because api returned errors", res.StatusCode, details.Errors)
 		}
 	case 403:
 		if aMode == "legacy" && *conf.ServerConfig.OpenCloudFallbackEnabled {
@@ -862,30 +775,18 @@ func fetchAssetData(assetId string, version string, placeId string, assetType st
 			rawPath := filepath.Join(cachePath, "raw")
 			thedata, err := os.ReadFile(filepath.Join(rawPath, versionedAssetId+".rbxm"))
 			if err != nil {
-				w.WriteHeader(http.StatusTooManyRequests)
-				json.NewEncoder(w).Encode(ApiError{
-					Error:        "Upstream server is rate limiting requests, and no cached file was found.",
-					ResponseCode: 429,
-				})
+				writeError(w, "Upstream server is rate limiting requests, and no cached file was found.", 429)
 			} else {
 				rets = thedata
 			}
 		} else {
-			w.WriteHeader(http.StatusTooManyRequests)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Upstream server is rate limiting requests, and file caching is disabled.",
-				ResponseCode: 429,
-			})
+			writeError(w, "Upstream server is rate limiting requests, and file caching is disabled.", 429)
 		}
 	default:
 		w.WriteHeader(res.StatusCode)
 		var details RobloxApiError
 		json.NewDecoder(res.Body).Decode(&details)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Could not fetch asset because api returned errors",
-			ResponseCode: res.StatusCode,
-			Details:      details.Errors,
-		})
+		writeErrorWithDetails(w, "Could not fetch asset because api returned errors", res.StatusCode, details.Errors)
 	}
 	return rets
 }
@@ -957,15 +858,10 @@ func ParseRBXM(w http.ResponseWriter, data []byte, assetId string, version strin
 		if r := recover(); r != nil {
 			fmt.Println("Recovered from panic:", r)
 			err := fmt.Errorf("panic: %v", r)
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(ApiError{
-				Error:        "Failed to parse data",
-				ResponseCode: 500,
-				Details: []ApiErrorDetailsStruct{
-					{
-						Error: "An unhandled error occurred! " + err.Error(),
-						Code:  -1,
-					},
+			writeErrorWithDetails(w, "Failed to parse data", 500, []ApiErrorDetailsStruct{
+				{
+					Error: "An unhandled error occurred! " + err.Error(),
+					Code:  -1,
 				},
 			})
 			return
@@ -973,14 +869,10 @@ func ParseRBXM(w http.ResponseWriter, data []byte, assetId string, version strin
 	}()
 	rbxm, err := lib.Parse(data)
 	if err != nil {
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Failed to parse data",
-			ResponseCode: 500,
-			Details: []ApiErrorDetailsStruct{
-				{
-					Error: string(err.Error()),
-					Code:  -1,
-				},
+		writeErrorWithDetails(w, "Failed to parse data", 500, []ApiErrorDetailsStruct{
+			{
+				Error: err.Error(),
+				Code:  -1,
 			},
 		})
 		return
@@ -992,31 +884,7 @@ func ParseRBXM(w http.ResponseWriter, data []byte, assetId string, version strin
 		Tree:          rbxm.Tree,
 	})
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Failed to json encode data",
-			ResponseCode: 500,
-			Details: []ApiErrorDetailsStruct{
-				{
-					Error: string(err.Error()),
-					Code:  -1,
-				},
-			},
-		})
-		return
-	}
-	if bytes.Contains(jDat, []byte("Model Parse Error")) || bytes.Contains(jDat, []byte("Roblox Studio — Recovery")) || bytes.Contains(jDat, []byte("MainModule")) { //honeypot, since no actual errors contain this
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(ApiError{
-			Error:        "Model Parse Error",
-			ResponseCode: 500,
-			Details: []ApiErrorDetailsStruct{
-				{
-					Error: "An error occurred while parsing the model. (nice try exploiter)",
-					Code:  -1,
-				},
-			},
-		})
+		writeError(w, "Failed to json encode data due to: "+err.Error(), 500)
 		return
 	}
 	w.Write(jDat)
@@ -1088,6 +956,29 @@ func LogEntry(logString string) {
 	default:
 		fmt.Println(logString)
 	}
+}
+
+func writeErrorWithDetails(w http.ResponseWriter, message string, code int, details []ApiErrorDetailsStruct) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(ApiError{
+		Error:        message,
+		ResponseCode: code,
+		Details:      details,
+	})
+}
+
+func writeError(w http.ResponseWriter, message string, code int) {
+	writeErrorWithDetails(w, message, code, []ApiErrorDetailsStruct{})
+}
+
+func validationFailed(w http.ResponseWriter) {
+	writeErrorWithDetails(w, "Invalid Parameters supplied", 400, []ApiErrorDetailsStruct{
+		{
+			Error: "Invalid Parameters supplied",
+			Code:  -1,
+		},
+	})
 }
 
 func writeWebhookLog(url string, content string, filename string, filedata string) error {

@@ -311,8 +311,8 @@ func DecodePropXML(prop *XMLProperty, inst *Instance, ctx *RbxmxContext) error {
 		outputProp = Property{
 			Type: "rect",
 			Value: Rect{
-				Position1: pos1Value.([]float32),
-				Position2: pos2Value.([]float32),
+				Position1: pos1Value.(Vector2Value),
+				Position2: pos2Value.(Vector2Value),
 			},
 		}
 	case "Ray":
@@ -334,8 +334,8 @@ func DecodePropXML(prop *XMLProperty, inst *Instance, ctx *RbxmxContext) error {
 		outputProp = Property{
 			Type: "rect",
 			Value: Ray{
-				Origin:    pos1Value.([]float32),
-				Direction: pos2Value.([]float32),
+				Origin:    pos1Value.(Vector3Value),
+				Direction: pos2Value.(Vector3Value),
 			},
 		}
 	case "PhysicalProperties":
@@ -376,12 +376,12 @@ func decodeContent(ret *Property, prop *XMLProperty) *Property {
 	}
 	return ret
 }
-func decodeColor3uint8(ret *Property, rawStr string) ([3]uint8, error) {
+func decodeColor3uint8(ret *Property, rawStr string) (RGBColorValue, error) {
 	raw, err := strconv.Atoi(rawStr)
 	if err != nil {
-		return [3]uint8{}, err
+		return RGBColorValue{}, err
 	}
-	values := [3]uint8{
+	values := RGBColorValue{
 		uint8((raw >> 16) & 0xFF),
 		uint8((raw >> 8) & 0xFF),
 		uint8(raw & 0xFF),
@@ -403,7 +403,7 @@ func decodeCFrame(ret *Property, prop *XMLProperty) (*Property, error) {
 	zval, _ := strconv.ParseFloat(strings.TrimSpace(Z.Value), 64)
 
 	keys := []string{"R00", "R01", "R02", "R10", "R11", "R12", "R20", "R21", "R22"}
-	rotation := make([]float64, 9)
+	rotation := [9]float32{}
 
 	for i, key := range keys {
 		elem := find(prop, key)
@@ -411,13 +411,11 @@ func decodeCFrame(ret *Property, prop *XMLProperty) (*Property, error) {
 			return nil, fmt.Errorf("invalid CFrame: missing %s", key)
 		}
 		val, _ := strconv.ParseFloat(strings.TrimSpace(elem.Value), 64)
-		rotation[i] = val
+		rotation[i] = float32(val)
 	}
-	ret.Value = map[string]any{
-		"position": map[string]any{
-			"vector3": []float64{PurifyFloatValue(xval), PurifyFloatValue(yval), PurifyFloatValue(zval)},
-		},
-		"rotation": rotation,
+	ret.Value = CFrameValue{
+		Position: Vector3Wrapper{Vector3: Vector3Value{PurifyFloat32Value(float32(xval)), PurifyFloat32Value(float32(yval)), PurifyFloat32Value(float32(zval))}},
+		Rotation: rotation,
 	}
 	ret.Type = "cframe"
 	return ret, nil
@@ -433,7 +431,7 @@ func decodeVector2(ret *Property, prop *XMLProperty) (*Property, error) {
 		return ret, err
 	}
 	ret.Type = "vector2"
-	ret.Value = []float32{PurifyFloat32Value(float32(xval)), PurifyFloat32Value(float32(yval))}
+	ret.Value = Vector2Value{PurifyFloat32Value(float32(xval)), PurifyFloat32Value(float32(yval))}
 	return ret, nil
 }
 func decodeVector3(ret *Property, prop *XMLProperty) (*Property, error) {
@@ -448,7 +446,7 @@ func decodeVector3(ret *Property, prop *XMLProperty) (*Property, error) {
 		return ret, err
 	}
 	ret.Type = "vector3"
-	ret.Value = []float64{PurifyFloatValue(xval), PurifyFloatValue(yval), PurifyFloatValue(zval)}
+	ret.Value = Vector3Value{PurifyFloat32Value(float32(xval)), PurifyFloat32Value(float32(yval)), PurifyFloat32Value(float32(zval))}
 	return ret, nil
 }
 func decodeUDim(ret *Property, prop *XMLProperty) (*Property, error) {

@@ -5,6 +5,20 @@ import (
 	"math"
 )
 
+type Color3Value [3]float32
+type NumberRangeValue [2]float32
+type Vector2Value [2]float32
+type Vector3Value [3]float32
+type RGBColorValue [3]uint8
+type PhysicalProperties [6]float32
+type Vector3Wrapper struct {
+	Vector3 Vector3Value `json:"vector3"`
+}
+type CFrameValue struct {
+	Position Vector3Wrapper `json:"position"`
+	Rotation [9]float32     `json:"rotation"`
+}
+
 type UDim struct {
 	Scale  float32 `json:"scale"`
 	Offset int     `json:"offset"`
@@ -19,16 +33,24 @@ type Font struct {
 	FontStyle  int    `json:"style"`
 }
 type Rect struct {
-	Position1 []float32 `json:"pos1"`
-	Position2 []float32 `json:"pos2"`
+	Position1 Vector2Value `json:"pos1"`
+	Position2 Vector2Value `json:"pos2"`
 }
 type Ray struct {
-	Origin    []float32 `json:"origin"`
-	Direction []float32 `json:"direction"`
+	Origin    Vector3Value `json:"origin"`
+	Direction Vector3Value `json:"direction"`
 }
 type NumberSequenceKeypoint struct {
-	Keypoint []float32 `json:"nskp"`
+	Keypoint [3]float32 `json:"nskp"`
 }
+type ColorSequenceKeypointValue struct {
+	Color Color3Value `json:"color3"`
+	Time  float32     `json:"t"`
+}
+type ColorSequenceKeypoint struct {
+	Keypoint ColorSequenceKeypointValue `json:"cskp"`
+}
+
 type Quaternion struct {
 	X float32 `json:"x"`
 	Y float32 `json:"y"`
@@ -47,7 +69,7 @@ type Attribute struct {
 }
 type Chunk struct {
 	InternalId       int
-	Header           string
+	Header           [4]byte
 	Data             []byte
 	CompressedSize   uint32
 	DecompressedSize uint32

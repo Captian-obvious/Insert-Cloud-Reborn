@@ -23,14 +23,14 @@ const xmlprefixthing2 string = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
 const maxFileSizeMiB int = 20 //max file size (avoids memory overflow)
 var zdec *zstd.Decoder
 
-var validChunkIdents []string = []string{
-	"END\x00",
-	"INST",
-	"META",
-	"PRNT",
-	"PROP",
-	"SIGN",
-	"SSTR",
+var validChunkIdents map[[4]byte]bool = map[[4]byte]bool{
+	{'E', 'N', 'D', 0}:   true,
+	{'I', 'N', 'S', 'T'}: true,
+	{'M', 'E', 'T', 'A'}: true,
+	{'P', 'R', 'N', 'T'}: true,
+	{'P', 'R', 'O', 'P'}: true,
+	{'S', 'I', 'G', 'N'}: true,
+	{'S', 'S', 'T', 'R'}: true,
 }
 
 /*
@@ -52,15 +52,15 @@ Processes RBXM Chunk Data
 */
 type ChunkHandler func(data *Stream, rbxm *RBXM) error
 
-var CHUNK_MODULES = map[string]ChunkHandler{
-	"INST": INST,
-	"META": META,
-	"PRNT": PRNT,
-	"PROP": PROP,
-	"SSTR": SSTR,
+var CHUNK_MODULES = map[[4]byte]ChunkHandler{
+	{'I', 'N', 'S', 'T'}: INST,
+	{'M', 'E', 'T', 'A'}: META,
+	{'P', 'R', 'N', 'T'}: PRNT,
+	{'P', 'R', 'O', 'P'}: PROP,
+	{'S', 'S', 'T', 'R'}: SSTR,
 }
 
-func ProcessChunk(chunkStore map[string][]Chunk, ident string, rbxm *RBXM) error {
+func ProcessChunk(chunkStore map[[4]byte][]Chunk, ident [4]byte, rbxm *RBXM) error {
 	chunks := chunkStore[ident]
 	for _, chunk := range chunks {
 		if handler, ok := CHUNK_MODULES[chunk.Header]; ok {
@@ -77,39 +77,35 @@ func ProcessChunk(chunkStore map[string][]Chunk, ident string, rbxm *RBXM) error
 func InitChunk(content *Stream, index int) (Chunk, error) {
 	chunk := Chunk{
 		InternalId:       index,
-		Header:           content.ReadAsString(4, true),
+		Header:           [4]byte(content.Read(4, true)),
 		DecompressedSize: 0,
 		CompressedSize:   0,
 	}
 	content.ReadNumber(binary.LittleEndian, &(chunk.CompressedSize))
 	content.ReadNumber(binary.LittleEndian, &(chunk.DecompressedSize))
-	if content.ReadAsString(4, true) != "\x00\x00\x00\x00" {
+	if [4]byte(content.Read(4, true)) != [4]byte{0, 0, 0, 0} {
 		return chunk, errors.New("Invalid Chunk Header on chunk index " + strconv.FormatInt(int64(index), 10))
 	}
 	if chunk.CompressedSize == 0 {
 		chunk.Data = content.Read(int(chunk.DecompressedSize), true)
-	} else {
-		chunkData := content.Read(int(chunk.CompressedSize), true)
-		if len(chunkData) >= 4 &&
-			chunkData[0] == 0x28 && chunkData[1] == 0xB5 &&
-			chunkData[2] == 0x2F && chunkData[3] == 0xFD {
-			//zstd
-			if zdec == nil {
-				zdec, _ = zstd.NewReader(nil)
-			}
-			data, err := zdec.DecodeAll(chunkData, nil)
-			if err != nil {
-				return chunk, errors.New("Decompression failed on chunk index " + strconv.FormatInt(int64(index), 10))
-			}
-			chunk.Data = data
-		} else {
-			dest := make([]byte, int(chunk.DecompressedSize))
-			n, err := lz4.UncompressBlock(chunkData, dest)
-			if err != nil {
-				return chunk, errors.New("Decompression failed on chunk index " + strconv.FormatInt(int64(index), 10))
-			}
-			chunk.Data = dest[:n]
+		return chunk, nil
+	}
+	chunkData := content.Read(int(chunk.CompressedSize), true)
+	chunk.Data = make([]byte, chunk.DecompressedSize)
+	var err error
+	if len(chunkData) >= 4 &&
+		chunkData[0] == 0x28 && chunkData[1] == 0xB5 &&
+		chunkData[2] == 0x2F && chunkData[3] == 0xFD {
+		//zstd
+		if zdec == nil {
+			zdec, _ = zstd.NewReader(nil)
 		}
+		_, err = zdec.DecodeAll(chunkData, chunk.Data)
+	} else {
+		_, err = lz4.UncompressBlock(chunkData, chunk.Data)
+	}
+	if err != nil {
+		return chunk, errors.New("Decompression failed on chunk index " + strconv.FormatInt(int64(index), 10) + " with error: " + err.Error())
 	}
 	return chunk, nil
 }
@@ -162,11 +158,8 @@ func Parse(data []byte) (*RBXM, error) {
 	}
 	rbxm.ClassCount = counts[0]
 	rbxm.InstanceCount = counts[1]
-	chunkStore := map[string][]Chunk{}
-	for i := 0; i < len(validChunkIdents); i++ {
-		chunkStore[validChunkIdents[i]] = []Chunk{}
-	}
-	if rawData.ReadAsString(8, true) != "\x00\x00\x00\x00\x00\x00\x00\x00" {
+	chunkStore := make(map[[4]byte][]Chunk, len(validChunkIdents))
+	if [8]byte(rawData.Read(8, true)) != [8]byte{0, 0, 0, 0, 0, 0, 0, 0} {
 		return nil, errors.New("Failed to parse file, it is not a valid RBXM file.")
 	}
 	// its chunk time
@@ -178,34 +171,41 @@ func Parse(data []byte) (*RBXM, error) {
 			return nil, err
 		}
 		ident := chunk.Header
-		if ident == "END\x00" {
+		if ident == [4]byte{'E', 'N', 'D', 0} {
 			hasReachedEndChunk = true
 			break
 		}
-		if _, ok := chunkStore[ident]; ok {
-			chunkStore[ident] = append(chunkStore[ident], chunk)
-		} else {
+		if _, ok := validChunkIdents[ident]; !ok {
 			return nil, errors.New("Unknown Chunk Identifier on chunk index: " + strconv.FormatInt(int64(chunkIndex), 10))
 		}
+		if _, ok := chunkStore[ident]; !ok {
+			chunkStore[ident] = []Chunk{}
+		}
+		chunkStore[ident] = append(chunkStore[ident], chunk)
 		chunkIndex++
 	}
-	err := ProcessChunk(chunkStore, "META", &rbxm)
+	err := ProcessChunk(chunkStore, [4]byte{'M', 'E', 'T', 'A'}, &rbxm)
+	chunkStore[[4]byte{'M', 'E', 'T', 'A'}] = nil
 	if err != nil {
 		return nil, err
 	}
-	err = ProcessChunk(chunkStore, "SSTR", &rbxm)
+	err = ProcessChunk(chunkStore, [4]byte{'S', 'S', 'T', 'R'}, &rbxm)
+	chunkStore[[4]byte{'S', 'S', 'T', 'R'}] = nil
 	if err != nil {
 		return nil, err
 	}
-	err = ProcessChunk(chunkStore, "INST", &rbxm)
+	err = ProcessChunk(chunkStore, [4]byte{'I', 'N', 'S', 'T'}, &rbxm)
+	chunkStore[[4]byte{'I', 'N', 'S', 'T'}] = nil
 	if err != nil {
 		return nil, err
 	}
-	err = ProcessChunk(chunkStore, "PROP", &rbxm)
+	err = ProcessChunk(chunkStore, [4]byte{'P', 'R', 'O', 'P'}, &rbxm)
+	chunkStore[[4]byte{'P', 'R', 'O', 'P'}] = nil
 	if err != nil {
 		return nil, err
 	}
-	err = ProcessChunk(chunkStore, "PRNT", &rbxm)
+	err = ProcessChunk(chunkStore, [4]byte{'P', 'R', 'N', 'T'}, &rbxm)
+	chunkStore[[4]byte{'P', 'R', 'N', 'T'}] = nil
 	if err != nil {
 		return nil, err
 	}

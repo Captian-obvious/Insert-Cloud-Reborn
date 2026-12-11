@@ -115,8 +115,8 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 			properties[i] = Property{
 				Type: "ray",
 				Value: Ray{
-					Origin:    []float32{PurifyFloat32Value(values[0]), PurifyFloat32Value(values[1]), PurifyFloat32Value(values[2])},
-					Direction: []float32{PurifyFloat32Value(values[3]), PurifyFloat32Value(values[4]), PurifyFloat32Value(values[5])},
+					Origin:    Vector3Value{PurifyFloat32Value(values[0]), PurifyFloat32Value(values[1]), PurifyFloat32Value(values[2])},
+					Direction: Vector3Value{PurifyFloat32Value(values[3]), PurifyFloat32Value(values[4]), PurifyFloat32Value(values[5])},
 				},
 			}
 		}
@@ -134,7 +134,7 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 		for i := 0; i < sizeof; i++ {
 			properties[i] = Property{
 				Type:  "color3",
-				Value: []float32{r[i], g[i], b[i]},
+				Value: Color3Value{r[i], g[i], b[i]},
 			}
 		}
 	case 0x0D:
@@ -143,7 +143,7 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 		for i := 0; i < sizeof; i++ {
 			properties[i] = Property{
 				Type:  "vector2",
-				Value: []float32{x[i], y[i]},
+				Value: Vector2Value{x[i], y[i]},
 			}
 		}
 	case 0x0E:
@@ -153,7 +153,7 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 		for i := 0; i < sizeof; i++ {
 			properties[i] = Property{
 				Type:  "vector3",
-				Value: []float32{x[i], y[i], z[i]},
+				Value: Vector3Value{x[i], y[i], z[i]},
 			}
 		}
 	case 0x10:
@@ -176,9 +176,9 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 		for i := 0; i < sizeof; i++ {
 			properties[i] = Property{
 				Type: "cframe",
-				Value: map[string]any{
-					"position": map[string]any{"vector3": []float32{cfX[i], cfY[i], cfZ[i]}},
-					"rotation": matrices[i],
+				Value: CFrameValue{
+					Position: Vector3Wrapper{Vector3: Vector3Value{cfX[i], cfY[i], cfZ[i]}},
+					Rotation: matrices[i],
 				},
 			}
 		}
@@ -200,7 +200,7 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 		for i := 0; i < sizeof; i++ {
 			properties[i] = Property{
 				Type:  "qcframe",
-				Value: []float32{cfX[i], cfY[i], cfZ[i], quaternions[i].X, quaternions[i].Y, quaternions[i].Z, quaternions[i].W},
+				Value: [7]float32{cfX[i], cfY[i], cfZ[i], quaternions[i].X, quaternions[i].Y, quaternions[i].Z, quaternions[i].W},
 			}
 		}
 	case 0x12:
@@ -223,7 +223,7 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 			data.ReadNumber(binary.LittleEndian, &values)
 			properties[i] = Property{
 				Type:  "vector3int16",
-				Value: values,
+				Value: [3]int16{values[0], values[1], values[2]},
 			}
 		}
 	case 0x15:
@@ -234,8 +234,8 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 			for k := 0; k < int(kpCount); k++ {
 				var vals [3]float32
 				data.ReadNumber(binary.LittleEndian, &vals)
-				keypoints[k] = map[string]any{
-					"nskp": []float32{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1]), PurifyFloat32Value(vals[2])},
+				keypoints[k] = NumberSequenceKeypoint{
+					Keypoint: [3]float32{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1]), PurifyFloat32Value(vals[2])},
 				}
 			}
 			properties[i] = Property{
@@ -253,10 +253,10 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 				var color3Vals [3]float32
 				data.ReadNumber(binary.LittleEndian, &tVal)
 				data.ReadNumber(binary.LittleEndian, &color3Vals)
-				keypoints[k] = map[string]any{
-					"cskp": map[string]any{
-						"t":      tVal,
-						"color3": color3Vals,
+				keypoints[k] = ColorSequenceKeypoint{
+					Keypoint: ColorSequenceKeypointValue{
+						Time:  tVal,
+						Color: Color3Value{color3Vals[0], color3Vals[1], color3Vals[2]},
 					},
 				}
 				data.ReadNumber(binary.LittleEndian, &[1]float32{}) //envolpe (not used for some reason)
@@ -272,7 +272,7 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 			data.ReadNumber(binary.LittleEndian, &values)
 			properties[i] = Property{
 				Type:  "numberrange",
-				Value: [2]float32{PurifyFloat32Value(values[0]), PurifyFloat32Value(values[1])},
+				Value: NumberRangeValue{PurifyFloat32Value(values[0]), PurifyFloat32Value(values[1])},
 			}
 		}
 	case 0x18:
@@ -282,8 +282,8 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 			properties[i] = Property{
 				Type: "rect",
 				Value: Rect{
-					Position1: []float32{xmn[i], ymn[i]},
-					Position2: []float32{xmx[i], ymx[i]},
+					Position1: Vector2Value{xmn[i], ymn[i]},
+					Position2: Vector2Value{xmx[i], ymx[i]},
 				},
 			}
 		}
@@ -306,7 +306,7 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 			}
 			properties[i] = Property{
 				Type:  "physprops",
-				Value: []float32{PurifyFloat32Value(values[0]), PurifyFloat32Value(values[1]), PurifyFloat32Value(values[2]), PurifyFloat32Value(values[3]), PurifyFloat32Value(values[4]), PurifyFloat32Value(absorption)},
+				Value: PhysicalProperties{PurifyFloat32Value(values[0]), PurifyFloat32Value(values[1]), PurifyFloat32Value(values[2]), PurifyFloat32Value(values[3]), PurifyFloat32Value(values[4]), PurifyFloat32Value(absorption)},
 			}
 		}
 	case 0x1A:
@@ -316,7 +316,7 @@ func DecodeProp(data *Stream, typeId byte, sizeof int, rbxm *RBXM) ([]Property, 
 		for i := 0; i < sizeof; i++ {
 			properties[i] = Property{
 				Type:  "rgbc3",
-				Value: []int{int(r[i]), int(g[i]), int(b[i])},
+				Value: RGBColorValue{r[i], g[i], b[i]},
 			}
 		}
 	case 0x1B:
@@ -529,21 +529,21 @@ func ParseAttributesValue(_prop Property) map[string]Attribute {
 				data.ReadNumber(binary.LittleEndian, &vals)
 				retVal[attr] = Attribute{
 					Type:  "color3",
-					Value: []float32{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1]), PurifyFloat32Value(vals[2])},
+					Value: Color3Value{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1]), PurifyFloat32Value(vals[2])},
 				}
 			case 16:
 				var vals [2]float32
 				data.ReadNumber(binary.LittleEndian, &vals)
 				retVal[attr] = Attribute{
 					Type:  "vector2",
-					Value: []float32{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1])},
+					Value: Vector2Value{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1])},
 				}
 			case 17:
 				var vals [3]float32
 				data.ReadNumber(binary.LittleEndian, &vals)
 				retVal[attr] = Attribute{
 					Type:  "vector3",
-					Value: []float32{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1]), PurifyFloat32Value(vals[2])},
+					Value: Vector3Value{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1]), PurifyFloat32Value(vals[2])},
 				}
 			case 20:
 				var vals [3]float32
@@ -564,9 +564,9 @@ func ParseAttributesValue(_prop Property) map[string]Attribute {
 				}
 				retVal[attr] = Attribute{
 					Type: "cframe",
-					Value: map[string]any{
-						"position": map[string]any{"vector3": []float32{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1]), PurifyFloat32Value(vals[2])}},
-						"rotation": matrix,
+					Value: CFrameValue{
+						Position: Vector3Wrapper{Vector3: Vector3Value{PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1]), PurifyFloat32Value(vals[2])}},
+						Rotation: matrix,
 					},
 				}
 			case 23:
@@ -576,8 +576,8 @@ func ParseAttributesValue(_prop Property) map[string]Attribute {
 				for k := 0; k < int(kpCount); k++ {
 					var vals [3]float32
 					data.ReadNumber(binary.LittleEndian, &vals)
-					keypoints[k] = map[string]any{
-						"nskp": [3]float32{PurifyFloat32Value(vals[2]), PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1])},
+					keypoints[k] = NumberSequenceKeypoint{
+						Keypoint: [3]float32{PurifyFloat32Value(vals[2]), PurifyFloat32Value(vals[0]), PurifyFloat32Value(vals[1])},
 					}
 				}
 			case 25:
@@ -613,8 +613,8 @@ func ParseAttributesValue(_prop Property) map[string]Attribute {
 				retVal[attr] = Attribute{
 					Type: "rect",
 					Value: Rect{
-						Position1: []float32{PurifyFloat32Value(vals1[0]), PurifyFloat32Value(vals1[1])},
-						Position2: []float32{PurifyFloat32Value(vals2[0]), PurifyFloat32Value(vals2[1])},
+						Position1: Vector2Value{PurifyFloat32Value(vals1[0]), PurifyFloat32Value(vals1[1])},
+						Position2: Vector2Value{PurifyFloat32Value(vals2[0]), PurifyFloat32Value(vals2[1])},
 					},
 				}
 			}

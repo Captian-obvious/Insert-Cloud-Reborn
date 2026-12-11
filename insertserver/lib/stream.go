@@ -44,8 +44,7 @@ func (s *Stream) Read(n int, shift bool) []byte {
 }
 
 func (s *Stream) ReadAsString(n int, shift bool) string {
-	output := string(s.Read(n, shift))
-	return output
+	return string(s.Read(n, shift))
 }
 
 func (s *Stream) Seek(n int) {
