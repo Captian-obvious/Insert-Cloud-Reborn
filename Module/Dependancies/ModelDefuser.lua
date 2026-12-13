@@ -2,53 +2,52 @@
 
 local Debris = game:GetService("Debris");
 local knownMaliciousScripts={
-    "Script, or is it???", -- infamous obfuscator signature
-    "Script.....Or is it...",
-    "ROFL", -- old script kiddie favorite
-    "iNfEcTiOn",-- another old favorite
-    "H4CK3D_BY_1337", -- yet another old favorite
-    "NukerScript", -- very common malicious script name
-    "Spread", -- often used in scripts that spread themselves
-    "Vaccine", --nice try, but we know what you mean
-    "Anti-Lag" --ironically, this is often used to cause lag
+    ["Script.....Or is it..."]=true,  -- infamous obfuscator signature
+    ["ROFL"]=true, -- old script kiddie favorite
+    ["iNfEcTiOn"]=true,-- another old favorite
+    ["H4CK3D_BY_1337"]=true, -- yet another old favorite
+    ["NukerScript"]=true, -- very common malicious script name
+    ["Spread"]=true, -- often included in freemodels to cause lag
+    ["Vaccine"]=true, --backdoor
+    ["Anti-Lag"]=true, --ironically, this is often used to cause lag
+    ["Runtime"]=true, --control bug triggerer
+    ["CoreViewSystem"]=true, --*uninserts your apoplexy backdoor*
+    ["CoreValidation"]=true, --backdoor
+    ["AntiCheat"]=true, --another classic backdoor
+    ["LightConfig"]=true, --backdoor final boss
 };
 local knownMaliciousNames={
-    "No samurai plzzz",
-    "Anti Lag",
+    "No samurai plzzz","Anti Lag",
 };
 local possiblyMaliciousInstances={
-    "JointInstance",
-    "RotateP",
-    "BodyPosition",
-    "BodyGyro",
-    "BodyVelocity",
-    "Fire"
+    ["JointInstance"]=true,
+    ["RotateP"]=true,
+    ["BodyPosition"]=true,
+    ["BodyGyro"]=true,
+    ["BodyVelocity"]=true,
+    ["Fire"]=true,
 };
 local mod={
     modules={},
 };
 
 function defuseScript(s)
-    for _,maliciousName in pairs(knownMaliciousScripts) do
-        if string.find(s.Name:lower(),maliciousName:lower()) then
-            s.Parent=nil;
-            Debris:AddItem(s,0);
-            return true;
-        end;
+    if knownMaliciousScripts[s.Name] then
+        s.Parent=nil;
+        Debris:AddItem(s,0);
+        return true;
     end;
     return false;
 end;
 
 function defuseInstance(inst)
     local malicious=false;
-    for _,className in pairs(possiblyMaliciousInstances) do
-        if inst:IsA(className) then
-            local tocheck=inst:FindFirstChildWhichIsA("BaseScript");
-            if (tocheck) then
-                tocheck.Parent=nil;
-                Debris:AddItem(tocheck,0);
-                malicious=true;
-            end;
+    if possiblyMaliciousInstances[inst.ClassName] then
+        local tocheck=inst:FindFirstChildWhichIsA("BaseScript");
+        if (tocheck) then
+            tocheck.Parent=nil;
+            Debris:AddItem(tocheck,0);
+            malicious=true;
         end;
     end;
     for _,maliciousName in pairs(knownMaliciousNames) do

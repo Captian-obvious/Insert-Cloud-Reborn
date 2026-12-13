@@ -1,5 +1,7 @@
 --!optimize 2
 local assetService=game:GetService("AssetService");
+local insertService=game:GetService("InsertService");
+local runService=game:GetService("RunService");
 local sandbox_type="Normal";
 local Templates=script.TEMPLATE_OBJECTS;
 local contentUri=Content.fromUri;
@@ -58,7 +60,8 @@ local propSpecials={ --properties with special handling (do not apply automatica
     ["Locked"]=true,
     ["PivotOffset"]=true,
     ["IsPlaying"]=true,
-    ["Playing"]=true
+    ["Playing"]=true,
+    ["Source"]=true
 };
 local mod={};
 local meshCache={};
@@ -229,6 +232,12 @@ local propertyTypes={
     ["color3"]=function(typed,value,refs)
         return colorFunc(typed,value);
     end,
+    ["phys"]=function(typed,value,refs)
+        if value and #value==6 then
+            return PhysicalProperties_new(unpack(value)); --no breakage from format changes GRRRR
+        end;
+        return nil;
+    end,
     ["physprops"]=function(typed,value,refs)
         if value and #value==6 then
             return PhysicalProperties_new(unpack(value)); --no breakage from format changes GRRRR
@@ -290,7 +299,6 @@ end;
 local function InstantiateSolidModel(class_name,inst,prop,refs,loadSettings,workers)
     local typeToInit=(class_name~="NegateOperation") and class_name or "UnionOperation";
     local isIntersection=(typeToInit=="IntersectOperation");
-    local experimental=loadSettings.ExperimentalUnions;
     local part=Instance_new(typeToInit);
     local tags=inst.tags;
     local isNegative=(class_name=="NegateOperation") or (tags and table_find(tags,"rbxNegated"));
@@ -303,8 +311,10 @@ local function InstantiateSolidModel(class_name,inst,prop,refs,loadSettings,work
             SplitApart=false, --typically unions are not split apart, but this can be changed in the future if needed
         };
         local model;
-        if (prop.AssetId~=nil and string_len(prop.AssetId.value)>0) then --priority 1
-            model=union:applyAssetId(compileValue("AssetId",prop.AssetId,refs,part),options,isIntersection);
+        if (prop.Content~=nil and string_len(prop.Content.value)>0) then --priority 1
+            model=union:applyAssetId(prop.Content.value,options,isIntersection);
+        elseif (prop.AssetId~=nil and string_len(prop.AssetId.value)>0) then --priority 2
+            model=union:applyAssetId(prop.AssetId.value,options,isIntersection);
         elseif (prop.AssetData~=nil and string_len(prop.AssetData.value)>0) then
             model=union:applyAssetData(compileValue("AssetData",prop.AssetData,refs,part),options,isIntersection);
         else
@@ -318,10 +328,6 @@ local function InstantiateSolidModel(class_name,inst,prop,refs,loadSettings,work
         part:SubstituteGeometry(model);
         model:Destroy();
     end);
-    --if not suc then
-    --    warn("Error instantiating solid model: "..err);
-    --    worker.ActiveWorkers=math_max(workers.ActiveWorkers-1,0);
-    --end;
     if isNegative then
         part:SetAttribute("IsNegateOperation",true);
     end;
@@ -364,12 +370,11 @@ local class_initializers={
             textureId=tidprop.value;
         end;
         if loadSettings.PreciseMeshParts then
-            meshPart:SetAttribute("MeshId",meshId);
-            meshPart:SetAttribute("TextureId",textureId);
-            local idVal=string_match(meshId,"(%d+)$");
-            local idNum=tonumber(idVal);
+            --meshPart:SetAttribute("MeshId",meshId);
+            --meshPart:SetAttribute("TextureId",textureId);
             local isLocal=string_match(meshId,"^rbxasset://");
-            if not idNum and not isLocal then
+            local idVal=string_match(meshId,"(%d+)$");
+            if not idVal and not isLocal then
                 warn("Failed to generate MeshPart with asset location \""..meshId.."\" due to error: ID is not a number or local asset.")
                 return meshPart;
             end;
@@ -378,7 +383,7 @@ local class_initializers={
                 local localfilekey,_=string_gsub(meshId,"[^%w]", "_");
                 cacheName="Mesh_"..localfilekey;
             else
-                cacheName="Mesh_"..tostring(idNum);
+                cacheName="Mesh_"..idVal;
             end;
             local findCache=meshCache[cacheName];
             local isAssetLoading=loadingMeshes[meshId];
@@ -395,21 +400,16 @@ local class_initializers={
             else
                 spawnWorker(workers,function()
                     loadingMeshes[meshId]=true;
-                    local colfidelity,rendfidelity,fluidFidelity=compileFidelities(prop);
-                    local suc,new=pcall(assetService.CreateMeshPartAsync,assetService,contentUri(meshId),{
-                        CollisionFidelity=colfidelity,
-                        RenderFidelity=rendfidelity,
-                        FluidFidelity=fluidFidelity,
-                    });
+                    local colfidelity,rendfidelity,_=compileFidelities(prop);
+                    local suc,new=pcall(insertService.CreateMeshPartAsync,insertService,meshId,colfidelity,rendfidelity);
                     loadingMeshes[meshId]=nil;
                     if not suc then
                         warn("Failed to generate MeshPart with asset location \""..meshId.."\" due to error: "..tostring(new));
                         return;
-                    else
-                        meshPart:ApplyMesh(new);
-                        meshCache[cacheName]=meshPart:Clone();
-                        new:Destroy();
                     end;
+                    meshPart:ApplyMesh(new);
+                    meshCache[cacheName]=meshPart:Clone();
+                    new:Destroy();
                 end);
             end;
             meshPart.TextureID=textureId;
@@ -429,6 +429,11 @@ local class_initializers={
         mesh.Parent=meshPart;
         return meshPart;
     end,
+    --['WedgePart']=function(class_name,inst,prop,refs,loadSettings)
+    --    local part=Instance_new("Part");
+    --    part.Shape=Enum.PartType.Wedge;
+    --    return part;
+    --end,
     ['SurfaceAppearance']=function(class_name,inst,prop,refs,loadSettings)
         local ColorMap,MetalnessMap,RoughnessMap,NormalMap,EmissiveMask;
         if prop.ColorMap~=nil then
@@ -471,30 +476,19 @@ local class_initializers={
         return humanoid;
     end,
     ["PackageLink"]=function(class_name,inst,prop,refs,loadSettings)
-        local obj=Instance_new("Folder");
-        obj.Name="PackageLink";
-        --obj:SetAttribute("AssetId",prop.AssetId.value);
-        return obj;
+        return Instance_new("Folder");
     end,
     ["StockSound"]=function(class_name,inst,prop,refs,loadSettings)
-        local obj=Instance_new("Folder");
-        obj.Name="StockSound";
-        return obj;
+        return Instance_new("Folder");
     end,
     ["Geometry"]=function(class_name,inst,prop,refs,loadSettings)
-        local obj=Instance_new("Folder");
-        obj.Name="Geometry";
-        return obj;
+        return Instance_new("Folder");
     end,
     ["Timer"]=function(class_name,inst,prop,refs,loadSettings)
-        local obj=Instance_new("Folder");
-        obj.Name="Timer";
-        return obj;
+        return Instance_new("Folder");
     end,
     ["Workspace"]=function(class_name,inst,prop,refs,loadSettings)
-        local obj=Instance_new("Workspace");
-        obj.Name="Workspace";
-        return obj;
+        return Instance_new("Folder");
     end,
 };
 
@@ -502,35 +496,52 @@ local class_initializers={
 local function initProp(obj,propName,prop,refs,loadSettings)
     propName=propRemappings[propName] or propName; --some properties dont have the name they have ingame, we fix that here
     local propVal=prop.value;
-    if (propName=="Source") then
+    if not propSpecials[propName] then
+        obj[propName]=compileValue(propName,prop,refs,obj);
+    elseif (propName=="Source") then
         obj:SetAttribute("Source",compileValue(propName,prop,refs,obj));
     elseif (propName=="Disabled" and propVal==false) then
-        obj:SetAttribute("IC_Enabled",not propVal);
         if not Configuration.DisableScripts then
             obj.Enabled=not propVal;
+        else
+            obj:SetAttribute("IC_Enabled",true);
         end;
-    elseif ((propName=="Playing" or propName=="IsPlaying") and propVal==true) then
-        obj.Playing=false;
+    elseif ((propName=="Playing") and propVal) then
         obj:SetAttribute("IC_Playing",propVal);
     elseif (propName=="Locked" and Configuration.UnlockParts) then
         obj.Locked=false;
     end;
-    if not propSpecials[propName] then
-        obj[propName]=compileValue(propName,prop,refs,obj);
+end;
+--[[ Initializes module --]]
+function mod.initialize(config,main)
+    if isInitialized then return end;
+    isInitialized=true;
+    Configuration=config;
+    union.modules.modelAssembler=mod;
+    union.modules.icloud=main;
+    if Configuration.Sandboxed==true then
+        sandbox_type="Sandbox";
     end;
 end;
 --[[ Build model tree --]]
-local function buildModel(base,parent,rbxmtree,refs,loadSettings)
-    refs=refs or {};
+function buildAsset(data,assetIdParsed,rootParent,loadSettings)
+    if not isInitialized then
+        warn("ModelAssembler is not initialized.");
+        return nil;
+    end;
+    rootParent=rootParent or workspace;
+    local parent=Instance_new("Model");
+    parent.Parent=rootParent;
+    parent.Name=assetIdParsed or "UNNAMED_ASSET";
+    local refs={};
     loadSettings=loadSettings or {};
-    local maxWorkers=Configuration.MaxChildrenPerFrame;
     local workers:promise.Worker={
         PendingWorkers={},
-        MaxWorkers=maxWorkers,
+        MaxWorkers=Configuration.MaxChildrenPerFrame,
         ActiveWorkers=0,
     };
     local instances={};
-    local hierarcy={{parent,rbxmtree}};
+    local hierarcy={{parent,data.tree}};
     while #hierarcy>0 do
         local parent,tree=table_unpack(hierarcy[#hierarcy]);
         hierarcy[#hierarcy]=nil;
@@ -572,32 +583,8 @@ local function buildModel(base,parent,rbxmtree,refs,loadSettings)
     end;
     return parent;
 end;
---[[ Initializes module --]]
-function mod:initialize(config,main)
-    if isInitialized then return end;
-    isInitialized=true;
-    Configuration=config;
-    union.modules.modelAssembler=mod;
-    union.modules.icloud=main;
-    if Configuration.Sandboxed==true then
-        sandbox_type="Sandbox";
-    end;
-end;
---[[ Builds asset from its tree and related data --]]
-function mod:buildAsset(data,root_parent,loadSettings)
-    if not isInitialized then
-        warn("ModelAssembler is not initialized.");
-        return nil;
-    end;
-    root_parent=root_parent or workspace;
-    local rootModel=Instance_new("Model");
-    rootModel.Parent=root_parent;
-    rootModel.Name=data.AssetIdParsed or "UNNAMED_ASSET";
-    loadSettings=loadSettings or {};
-    return buildModel(rootModel,rootModel,data.modelData.tree,{},loadSettings);
-end;
---[[ Creates a Script or LocalScript `LoadCode` --]]
-function mod:NewScript(isLocal,sandboxType)
+--[[ Creates a Script or LocalScript --]]
+function mod.newScript(isLocal:boolean,sandboxType:string)
     local currentType = sandboxType or (Configuration.Sandboxed and "Sandbox" or "Normal");
     if isLocal then
         return templateCache[currentType]["LocalScript"]:Clone();
@@ -605,6 +592,7 @@ function mod:NewScript(isLocal,sandboxType)
         return templateCache[currentType]["Script"]:Clone();
     end;
 end;
+mod.buildAsset=buildAsset;
 for _, scriptRepo in ipairs(Templates:GetChildren()) do
     if not templateCache[scriptRepo.Name] then
         templateCache[scriptRepo.Name]={};

@@ -1,4 +1,5 @@
 --!optimize 2
+--!native
 
 local base64={};
 local encodingService=game:GetService("EncodingService");

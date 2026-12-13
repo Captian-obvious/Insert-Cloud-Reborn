@@ -25,20 +25,30 @@ local table_remove=table.remove;
 local table_pack=table.pack;
 local table_unpack=table.unpack;
 local task_wait=task.wait;
+local Instance_new=Instance.new;
+local Vector3_new=Vector3.new;
 local insertcloud=nil;
 local modelAssembler=nil;
+local buildAsset=nil;
+local loadExternalChildData=nil;
 
 local function parse(data)
     if modelAssembler==nil then
         modelAssembler=mod.modules.modelAssembler;
     end;
-    return modelAssembler:buildAsset({modelData=parseFile(data)},geometryService);
+    if buildAsset==nil then
+        buildAsset=modelAssembler.buildAsset;
+    end;
+    return buildAsset(parseFile(data),nil,geometryService);
 end;
 local function loadSolidModel(assetId:number)
     if insertcloud==nil then
         insertcloud=mod.modules.icloud;
     end;
-    return insertcloud:LoadSolidModel(assetId);
+    if loadExternalChildData==nil then
+        loadExternalChildData=insertcloud.fetchExternalChildData;
+    end;
+    return loadExternalChildData(assetId);
 end;
 function mod:applyAssetId(assetId:string,options:UnionOptions,isIntersection:boolean)
     if not assetId or type(assetId)~="string" then
@@ -103,53 +113,56 @@ function mod:applyAssetData(assetData:string,options:UnionOptions,isIntersection
     end;
     return self:applyChildData(childData,options,isIntersection);
 end;
-function centerUnionPivot(union,options,parent)
-    local tempModel = Instance.new("Model");
-    union.Parent = tempModel;
-    tempModel.PrimaryPart = union;
-    local boxCFrame,_=tempModel:GetBoundingBox();
-    local centeredPart=Instance.new("Part");
-    centeredPart.Size=Vector3.new(0.001,0.001,0.001);
+local pivotFuncs={
+    ["UnionOperation"]=function(union:UnionOperation,options:UnionOptions,centeredPart:BasePart):UnionOperation
+        return centeredPart:UnionAsync({union},options.CollisionFidelity,options.RenderFidelity);
+    end,
+    ["PartOperation"]=function(union:PartOperation,options:UnionOptions,centeredPart:BasePart):PartOperation
+        union:SubstituteGeometry(geometryService:UnionAsync(centeredPart,{union},options)[1]);
+        return union;
+    end,
+};
+local function centerUnionPivot(union:PartOperation|UnionOperation,options:UnionOptions,parent:Model)
+    local model=Instance_new("Model");
+    union.Parent=model;
+    model.PrimaryPart=union;
+    local boxCFrame,_=model:GetBoundingBox();
+    local centeredPart=Instance_new("Part");
+    centeredPart.Size=Vector3_new(0.001,0.001,0.001);
     centeredPart.CFrame=boxCFrame;
     centeredPart.Anchored=union.Anchored;
     centeredPart.Transparency=1;
     centeredPart.CanCollide=false;
     centeredPart.Parent=parent;
-    local new;
-    if union:IsA("UnionOperation") then
-        new=centeredPart:UnionAsync({union},options.CollisionFidelity,options.RenderFidelity);
-    elseif union:IsA("PartOperation") then
-        new=geometryService:UnionAsync(centeredPart,{union},options)[1];
-    end;
-    union:SubstituteGeometry(new);
+    return pivotFuncs[union.ClassName](union,options,centeredPart);
 end;
 
-function mod:applyChildData(childData,options:UnionOptions,isIntersection:boolean)
+function mod:applyChildData(childData:string,options:UnionOptions,isIntersection:boolean)
     local suc,model=pcall(parse,childData);
     if not suc then
         warn("Parse Failed: "..model);
         return nil;
     end;
+    local partToAttachTo=nil;
     local theparts=model:GetChildren();
-    local partToAttachTo=theparts[1];
     local negativeParts={};
     local parts={};
     local partslen=#theparts;
-    if not partToAttachTo then
+    if partslen<1 then
         warn("Model has no children to union.");
         model:Destroy();
         return nil;
     end;
+    partToAttachTo=theparts[1];
     if partToAttachTo:GetAttribute("IsNegateOperation") then --fix orientation issues
         table_insert(negativeParts,partToAttachTo);
         for i=2,partslen do
             local v=theparts[i];
             if not v:GetAttribute("IsNegateOperation") then
-                local old=v;
-                partToAttachTo=Instance.new("Part");
-                partToAttachTo.Size=Vector3.new(0.001,0.001,0.001);
-                partToAttachTo.Position=old.Position
-                partToAttachTo.Anchored=old.Anchored;
+                partToAttachTo=Instance_new("Part");
+                partToAttachTo.Size=Vector3_new(0.001,0.001,0.001);
+                partToAttachTo.Position=v.Position;
+                partToAttachTo.Anchored=v.Anchored;
                 partToAttachTo.Transparency=1;
                 partToAttachTo.CanCollide=false;
                 partToAttachTo.Name="UnionBasePart";
@@ -162,7 +175,7 @@ function mod:applyChildData(childData,options:UnionOptions,isIntersection:boolea
         local v=theparts[i];
         if v:IsA("BasePart") and v~=partToAttachTo then
             if v:GetAttribute("IsNegateOperation") then
-                table_insert(negativeParts,partToAttachTo);
+                table_insert(negativeParts,v);
             else
                 table_insert(parts,v);
             end;
@@ -172,20 +185,19 @@ function mod:applyChildData(childData,options:UnionOptions,isIntersection:boolea
     local collisionFidelity=options.CollisionFidelity;
     local renderFidelity=options.RenderFidelity;
     local suc,Union=pcall(function()
-        if isIntersection and #parts~=0 then
-            local op1=partToAttachTo:IntersectAsync(parts);
-            op1.Parent=model;
-            partToAttachTo=partToAttachTo:IntersectAsync({op1},collisionFidelity,renderFidelity);
+        if isIntersection then
+            partToAttachTo=partToAttachTo:IntersectAsync(parts);
+            partToAttachTo.Parent=model;
+            return old:IntersectAsync({partToAttachTo},collisionFidelity,renderFidelity); -- this is odd but fixes the problems
         else
             partToAttachTo=partToAttachTo:UnionAsync(parts,collisionFidelity,renderFidelity);
+            if #negativeParts~=0 then
+                old=partToAttachTo;
+                partToAttachTo.Parent=model;
+                partToAttachTo=partToAttachTo:SubtractAsync(negativeParts,collisionFidelity,renderFidelity);
+            end;
+            return partToAttachTo;
         end;
-        if #negativeParts~=0 then
-            old=partToAttachTo;
-            partToAttachTo.Parent=model;
-            partToAttachTo=partToAttachTo:SubtractAsync(negativeParts,collisionFidelity,renderFidelity);
-        end;
-        centerUnionPivot(partToAttachTo,options,model);
-        return partToAttachTo;
     end);
     model:Destroy();
     if not suc then

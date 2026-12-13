@@ -1,5 +1,3 @@
---!optimize 2
-
 local Configuration={
     Caching=true,
     Sandboxed=true,
@@ -7,10 +5,7 @@ local Configuration={
     UnlockParts=true,
     DefaultSettings={
         AnchorParts=false,
-        ApplyAttributes=true,
-        --DisableSolidModeling=false,
-        --EnableLegacyClientScripts=false,
-        EnablePreciseMeshParts=true,
+        PreciseMeshParts=true,
         FECompatible=false,
         RemoveDecals=false,
         RemoveScripts=false,
@@ -27,6 +22,8 @@ local HttpService=game:GetService("HttpService");
 local ReplicatedStorage=game:GetService("ReplicatedStorage");
 local modelAssembler=require(script.Dependancies.ModelAssembler);
 local modelDefuser=require(script.Dependancies.ModelDefuser);
+local string_format=string.format;
+local buildAsset=modelAssembler.buildAsset;
 local serverplaceid=game.PlaceId; --server place id
 local insertCloudCache={};
 local SolidModelingInitialized=false;
@@ -56,7 +53,7 @@ export type LoggerMessage={
 --[[
 Logs various messages about the state of the module, and of <code>LoggerMessage.MessageType</code>
 ]]
-local function logMsg(msg:LoggerMessage,...)
+local function logMsg(msg:LoggerMessage,...): () -> ()
     local prefix="[ Insert Cloud ]";
     if typeof(msg)=="string" then
         msg={
@@ -70,7 +67,6 @@ local function logMsg(msg:LoggerMessage,...)
     else
         print(prefix,msg.MessageText); --indentical to info
     end;
-    return msg.Arguments; -- return the error info if any
 end;
 local function print_if_debug(...)
     if Configuration.DebugMode then
@@ -92,145 +88,111 @@ local function initCenter(mdl:Model)
     cent_part.Parent=mdl;
     mdl.PrimaryPart=cent_part;
 end;
-local function handleQueue(url:string,assetId:number,ver:number,api_key:Secret,assetType:string)
-    logMsg({
-        MessageType="warn",
-        MessageText="HTTP 429 (Too Many Requests) for asset " .. assetId .. " (Place ID: " .. serverplaceid .. ")."
-    });
-    local queueEntry:QueueEntry={
-        IsRetry=true,
-        Sending=false, --once this goes true, it will request the asset and remove it from queue
-        Fire=Instance.new("BindableEvent");
-        AssetId=assetId,
-        Send=function()
-            print("Retrying asset " .. assetId .. " (Place ID: " .. serverplaceid .. ") in queue.")
-        end,
-    };
-    table.insert(queue,queueEntry);
-    queueEntry.Fire.Event:Wait();
-    local suc,res;
-    return requestORQueue(url,assetId,ver,api_key,assetType); --try again
-end;
-function requestORQueue(url:string,assetId:number,ver:number,api_key:Secret,assetType:string)
+function requestORQueue(url:string|Secret,assetIdString:string,ver:number,apiKey:Secret,assetType:string)
     local full_url;
     if typeof(url)=="Secret" then
-        local appended="/"..assetId.."?placeId="..serverplaceid;
+        local appended="/"..assetIdString.."?placeId="..serverplaceid;
         if ver then
-            appended=appended.."&version="..tostring(ver); -- insert logs so we can load the same exact model (moderation purposes)
+            appended=appended.."&version="..ver;
         end;
         if assetType then
             appended=appended.."&type="..assetType;
-        end
+        end;
         full_url=url:AddSuffix(appended);
     else
-        full_url=url.."/"..assetId.."?placeId="..serverplaceid;
+        full_url=url.."/"..assetIdString.."?placeId="..serverplaceid;
         if ver then
-            full_url=full_url.."&version="..tostring(ver); -- insert logs so we can load the same exact model (moderation purposes)
+            full_url=full_url.."&version="..ver;
         end;
         if assetType then
-            full_url=full_url.."&type="..assetType
+            full_url=full_url.."&type="..assetType;
         end;
     end;
-    local suc,res,errInf=nil,nil,nil;
-    suc,res=pcall(function()
-        local response=HttpService:RequestAsync({
-            Url=full_url,
-            Method="GET",
-            Headers={
-                ["Accept"]="application/json",
-                ["x-api-key"]=api_key,
-            },
-        });
-        if response.Success then
-            --print("Response size:",#response.Body);
-            local ok, parsed = pcall(function()
-                return HttpService:JSONDecode(response.Body);
-            end);
-            if ok then
-                return parsed;
-            else
+    local suc,res,errInf;
+    while not errInf do
+        suc,res=pcall(function()
+            local response=HttpService:RequestAsync({
+                Url=full_url,
+                Method="GET",
+                Headers={
+                    ["Accept"]="application/json",
+                    ["x-api-key"]=apiKey,
+                },
+            });
+            if not response.Success then
+                local statusCode=response.StatusCode;
+                local statusMessage=response.StatusMessage;
+                if (statusCode==429 and #queue<=queueSize) and Configuration.RetryOnRateLimit then
+                    logMsg({
+                        MessageType="warn",
+                        MessageText="HTTP 429 (Too Many Requests) for asset " .. assetIdString .. " (Place ID: " .. serverplaceid .. ")."
+                    });
+                    local queueEntry:QueueEntry={
+                        IsRetry=true,
+                        Sending=false, --once this goes true, it will request the asset and remove it from queue
+                        Fire=Instance.new("BindableEvent");
+                        AssetId=tonumber(assetIdString),
+                    };
+                    queue[#queue+1]=queueEntry;
+                    queueEntry.Fire.Event:Wait();
+                    print("Retrying asset " .. assetIdString .. " (Place ID: " .. serverplaceid .. ") in queue.");
+                end;
+                errInf={
+                    StatusCode=statusCode,
+                    StatusMessage=statusMessage
+                };
                 logMsg({
                     MessageType="error",
-                    MessageText="Failed to parse JSON for asset " .. assetId .. ": " .. tostring(parsed)
+                    MessageText="Failed to load asset "..assetIdString.." due to request error: "..statusMessage.." ("..statusCode..")",
                 });
                 return nil;
             end;
-        else
-            local statusCode=response.StatusCode;
-            local statusMessage=response.StatusMessage;
-            if (statusCode==429 and #queue<=queueSize) and Configuration.RetryOnRateLimit then
-                suc,res,errInf=handleQueue(url,assetId,ver,api_key,assetType)
-                return (suc) and res or nil;
-            else
-                errInf=logMsg({
-                    MessageType="error",
-                    MessageText="Failed to load asset "..assetId.." due to request error: "..statusMessage.." ("..tostring(statusCode)..")",
-                    Arguments={
-                        StatusCode=statusCode,
-                        StatusMessage=statusMessage
-                    }
-                });
-            end;
-            return nil;
+            return HttpService:JSONDecode(response.Body);
+        end);
+        if ((not suc) or res) then
+            break;
         end;
-    end);
+    end;
     --if (not suc and tostring(res)=="Number of requests exceeded limit") and Configuration.RetryOnRateLimit then
     --    return handleQueue(url,assetId,serverplaceid,ver,api_key,assetType);
     --end;
     return suc,res,errInf;
 end;
-local function fetchAndDecode(assetid,ver,api_key,url,loadSettings,parent)
-    local data={
-        AssetIdParsed=assetid,
-        modelData={},
-    };
-    local assetid_string=tostring(assetid);
-    local suc,res,errInf=requestORQueue(url,assetid,ver,api_key);
-    if suc then
-        if res~=nil then
-            data.modelData=res;
-            local loaded=modelAssembler:buildAsset(data,parent,loadSettings or getDefaultSettings());
-            if loaded~=nil then
-                logMsg({
-                    MessageType="info",
-                    MessageText="Loaded asset "..assetid_string.." successfully!"
-                });
-                initCenter(loaded);
-                return loaded;
-            else
-                logMsg({
-                    MessageType="error",
-                    MessageText="Failed to load asset "..assetid_string..": Model was nil"
-                });
-                return nil,errInf;
-            end;
-        end;
-    else
+local function fetchAndDecode(assetIdString,ver,apiKey,url,loadSettings,parent)
+    local suc,res,errInf=requestORQueue(url,assetIdString,ver,apiKey);
+    if not suc then
         errInf=tostring(res);
         logMsg({
             MessageType="error",
-            MessageText="Failed to load asset "..assetid_string..": "..tostring(res)
+            MessageText="Failed to load asset "..assetIdString..": "..errInf;
         });
+        return nil,errInf;
     end;
-    return nil,errInf
+    if res~=nil then
+        local loaded=buildAsset(res,assetIdString,parent,loadSettings or getDefaultSettings());
+        logMsg({
+            MessageType="info",
+            MessageText="Loaded asset "..assetIdString.." successfully!";
+        });
+        initCenter(loaded);
+        return loaded;
+    end;
+    return nil,errInf;
 end;
-local function PrepareAsset(model:Model,position:Vector3?,loadSettings)
+local function prepareAsset(model:Model,loadSettings)
     local anchorParts = loadSettings.AnchorParts;
     local removeDecals = loadSettings.RemoveDecals;
     local removeScripts = loadSettings.RemoveScripts;
     local desc=model:GetDescendants();
     for i=1,#desc do
         local v=desc[i];
-        if (v:IsA("BasePart") and anchorParts) then
+        if anchorParts and (v:IsA("BasePart")) then
             v.Anchored=true;
-        elseif (v:IsA("Decal") or v:IsA("Texture")) and removeDecals then
+        elseif removeDecals and (v:IsA("Decal") or v:IsA("Texture")) then
             v:Destroy();
-        elseif (v:IsA("BaseScript") or v:IsA("ModuleScript")) and removeScripts then
+        elseif removeScripts and (v:IsA("BaseScript") or v:IsA("ModuleScript")) then
             v:Destroy();
         end;
-    end;
-    if position then
-        model:MoveTo(position);
     end;
 end;
 local mod={
@@ -242,9 +204,6 @@ local mod={
         ["vxnquish (@TNA_Cup)"]="Collaborator (helped with a few things on the server side)", -- Collaborator
         ["god (@servertechnology)"]="the idea man", -- idea man
         ["metatablecat"]="LXM original code"
-    },
-    SolidModeling={
-        isInitialized=false, --backwards compatible, since the primary initialize for solidModeling already checks if its initialized and does nothing if it is
     }
 };
 print("Insert Cloud v"..mod._VERSION.." by Superduperdev2 (@Superduperbloxer2) loaded successfully!");
@@ -252,7 +211,7 @@ print("Insert Cloud v"..mod._VERSION.." by Superduperdev2 (@Superduperbloxer2) l
 function initialize()
     if mod.isInitialized then return end;
     mod.isInitialized=true;
-    modelAssembler:initialize(Configuration,mod);
+    modelAssembler.initialize(Configuration,mod);
     local replicatedObjects=script:WaitForChild("ReplicatedStorage"):Clone();
     replicatedObjects.Parent=ReplicatedStorage;
     for i,v in pairs(replicatedObjects:GetChildren()) do
@@ -271,11 +230,8 @@ Initializes the SolidModeling part of the module
 ]]
 function initializeSolidModeling(fetchUrl:string|Secret)
     if SolidModelingInitialized then return end;
-    if fetchUrl and typeof(fetchUrl)~="string" then return end;
-    --if parseUrl and typeof(parseUrl)~="string" then return end;
     SolidModelingInitialized=true;
     SolidModelingUrl=fetchUrl;
-    --modules.unionBuilder:initialize(parseUrl)
 end;
 
 initialize();
@@ -289,73 +245,59 @@ end;
 --[[
 Loads model by ID <code>assetid</code> from <code>url</code> and returns a container model for it
 ]]
-function mod:LoadAssetAsync(url:Secret|string,api_key:Secret,assetid:number,loadSettings,parent:Instance?,position:Vector3,ver:number):Model
-    if type(url) ~= "string" and typeof(url)~="Secret" then return error("URL Parameter is invalid, must be a valid string") end;
-    if type(assetid) ~= "number" then return error("AssetId Parameter is invalid, must be a valid number") end;
-    if loadSettings and type(loadSettings) ~= "table" then return error("Settings Parameter is invalid, must be a valid table or nil") end;
-    if not SolidModelingInitialized then initializeSolidModeling(url); end;
-    local model,errinf;
-    local assetid_string=tostring(assetid);
+function mod:LoadAssetAsync(url:Secret|string,apiKey:Secret,assetId:number,loadSettings,parent:Instance?,ver:number):Model
+    assert((typeof(url)=="string" or typeof(url)=="Secret"),"URL Parameter is invalid, must be a valid string");
+    assert((apiKey and typeof(apiKey)=="Secret") or (apiKey==nil),"APIKey Parameter is invalid, must be a Secret");
+    assert((typeof(assetId)=="number" and assetId==assetId and assetId%1==0 and assetId>=0),"AssetId Parameter is invalid, must be a whole number");
+    assert((loadSettings and type(loadSettings)=="table") or (loadSettings==nil),"Settings Parameter is invalid, must be a valid table or nil");
+    assert((parent and parent:IsA("Instance")) or (parent==nil),"Parent Parameter is invalid, must be a valid instance or nil");
+    if not SolidModelingInitialized then initializeSolidModeling(url) end;
+    local assetIdString=tostring(assetId);
     logMsg({
         MessageType="info",
-        MessageText="Loading asset "..assetid_string
+        MessageText="Loading asset "..assetIdString;
     });
-    if Configuration.Caching then
-        local cache=insertCloudCache[assetid_string];
+    local cachingEnabled=Configuration.Caching;
+    if cachingEnabled then
+        local cache=insertCloudCache[assetIdString];
         if cache then
-            model=cache:Clone();
+            local model=cache:Clone();
             model.Parent=parent;
             logMsg({
                 MessageType="info",
-                MessageText="Loaded asset "..assetid_string.." from cache successfully!"
+                MessageText="Loaded asset "..assetIdString.." from cache successfully!"
             });
-        else
-            model,errinf=fetchAndDecode(assetid,ver,api_key,url,loadSettings,parent);
-            if model then
-                insertCloudCache[assetid_string]=model:Clone();
-            end;
+            prepareAsset(model,loadSettings or getDefaultSettings());
+            return model;
         end;
-    else
-        model,errinf=fetchAndDecode(assetid,ver,api_key,url,loadSettings,parent);
     end;
+    local model,errinf=fetchAndDecode(assetIdString,ver,apiKey,url,loadSettings,parent);
     if model then
-        PrepareAsset(model,position,loadSettings or getDefaultSettings());
+        if cachingEnabled then
+            insertCloudCache[assetIdString]=model:Clone();
+        end;
+        prepareAsset(model,loadSettings or getDefaultSettings());
     end;
     return model,errinf;
 end;
 --[[ 
 Loads a SolidModel asset and returns its ChildData property (used internally to make UnionOperations work)
 ]]
-function mod:LoadSolidModel(assetid:number)
-    if type(assetid) ~= "number" then return error("AssetId Parameter is invalid, must be a valid number") end;
-    if not SolidModelingInitialized then
-        logMsg({
-            MessageType="error",
-            MessageText="You must initialize the solid model part of module before calling the loadSolidModel method"
-        });
-        return nil;
-    end;
-    local assetid_string=tostring(assetid);
-    local suc,res,err=requestORQueue(SolidModelingUrl,assetid,nil,nil,"SolidModel");
+function mod.fetchExternalChildData(assetId:number)
+    assert((typeof(assetId)=="number" and assetId==assetId and assetId%1==0 and assetId>=0),"AssetId Parameter is invalid, must be a whole number");
+    local assetIdString=tostring(assetId);
+    local suc,res,err=requestORQueue(SolidModelingUrl,assetIdString,nil,nil,"SolidModel");
     if not suc then
         logMsg({
             MessageType="error",
-            MessageText="Failed to load asset "..assetid_string..": "..tostring(res)
-        });
-    elseif res~=nil then
-        if res.tree then
-            local instance=res.tree[1];
-            if instance then
-                return instance.properties.ChildData.value;
-            end;
-        end;
-    else
-        logMsg({
-            MessageType="error",
-            MessageText="Failed to load asset "..assetid_string..": Response was nil (did you do it correctly?)"
+            MessageText="Failed to load asset "..assetIdString..": "..res;
         });
     end;
-    return nil;
+    if not res then return end;
+    if not res.tree then return end;
+    local instance=res.tree[1];
+    if not instance then return end;
+    return instance.properties.ChildData.value;
 end;
 --[[ 
 Gets default settings for loading assets 
@@ -366,23 +308,19 @@ end;
 
 --[[ Clears the cache ]]
 function mod:ClearCache()
-    insertCloudCache={};
+    table.clear(insertCloudCache);
 end;
 function mod:RemoveFromCache(assetId:number)
     insertCloudCache[tostring(assetId)]=nil;
 end;
 --[[ 
-Fixes model for completion of inserted object, insert tool also calls this for security 
+Fixes model for completion of inserted object(s)
 ]]
 function mod:CompileAsset(model:Model,parent:Instance?)
-    if typeof(model)~="Instance" or not model:IsA("Model") then
-        logMsg({
-            MessageType="error",
-            MessageText="The model parameter must be a valid Model instance"
-        });
-        return nil;
-    end;
+    assert((model and typeof(model)=="Instance"),"The model parameter must be a valid Model instance");
+    assert((parent and typeof(parent)=="Instance") or (parent==nil),"Parent parameter must be a valid instance or nil");
     pcall(function() model.PrimaryPart:Destroy() end);
+    parent=parent or Configuration.DefaultParent;
     local desc=model:GetDescendants();
     modelDefuser:defuseInstances(desc);
     for i=1,#desc do
@@ -393,20 +331,19 @@ function mod:CompileAsset(model:Model,parent:Instance?)
             v.Playing=v:GetAttribute("IC_Playing");
         end;
     end;
-    local root_instances=model:GetChildren();
-    model.Parent=parent or Configuration.DefaultParent or workspace;
+    local roots=model:GetChildren();
     model:MakeJoints();
-    for i,v in pairs(root_instances) do
-        v.Parent=model.Parent;
+    for i=1,#roots do
+        roots[i].Parent=parent;
     end;
     model:Destroy();
-    return unpack(root_instances);
+    return unpack(roots);
 end;
 --[[ 
 Loads code based on a type, code, and the player
 ]]
 function mod:LoadCode(code:string,typ:string,plr:Player,parent:Instance,enabled:boolean)
-    local s = modelAssembler:NewScript((typ~="server") and true or false)
+    local s = modelAssembler.newScript((typ~="server") and true or false)
     s:SetAttribute("Source",tostring(code))
     if s:FindFirstChild("Player") then
         s.Player.Value=plr;
@@ -419,22 +356,23 @@ end;
 --[[ 
 Restarts the server (requires *YOUR* API key) 
 ]]
-function mod:RestartServer(url:string,apikey:string,reason:string):boolean?
-    if not url or type(url)~="string" or not apikey or type(apikey)~="string" then
-        logMsg({
-            MessageType="error",
-            MessageText="The url and apikey parameters must be valid strings and must not be nil"
-        });
-        return nil;
+function mod:RestartServer(url:string|Secret,apiKey:Secret,reason:string):boolean?
+    assert((typeof(url)=="string" or typeof(url)=="Secret"),"URL Parameter is invalid, must be a valid string");
+    assert((apiKey and typeof(apiKey)=="Secret"),"APIKey Parameter is invalid, must be a Secret");
+    assert((reason and typeof(reason)=="string") or (reason==nil),"Reason must be a string");
+    local full_url;
+    if typeof(url)=="Secret" then
+        full_url=url:AddSuffix("/restart");
+    else
+        full_url=url.."/restart";
     end;
-    local full_url=url.."/restart";
     local suc,res=pcall(function()
         local response=HttpService:RequestAsync({
             Url=full_url,
             Method="POST",
             Headers={
                 ["Content-Type"]="application/json",
-                ["x-api-key"]=apikey,
+                ["x-api-key"]=apiKey,
             },
             Body=HttpService:JSONEncode({
                 placeId=serverplaceid,
@@ -442,15 +380,14 @@ function mod:RestartServer(url:string,apikey:string,reason:string):boolean?
                 reason=reason or "No reason provided",
             }),
         });
-        if response.Success then
-            return true;
-        else
+        local succeeded=response.Success;
+        if not succeeded then
             logMsg({
                 MessageType="error",
                 MessageText="Failed to restart server due to request error: "..response.StatusMessage.." ("..tostring(response.StatusCode)..")"
             });
-            return false;
         end;
+        return succeeded;
     end);
     if not suc then
         logMsg({
@@ -532,7 +469,6 @@ task.spawn(function()
             local job:QueueEntry=queue[1];
             if job then
                 task.spawn(function()
-                    job.Send();
                     job.Fire:Fire();
                     task.delay(.1,function()
                         job.Fire:Destroy();
