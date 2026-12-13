@@ -15,7 +15,7 @@ authors:
 This document is based on information gained from:
 1. `UnionOperation` behavior in Roblox Studio \(saving as `rbxm`/`rbxmx`\)
 2. Analyzing uploaded assets containing `UnionOperation`s \(gained from a game I own, Toolbox Model Sandbox\)
-3. Observing output from the "Superduperdev2 Insert Webservice"/"Insert Cloud" API \(the JSON\)
+3. Observing output from the "Insert Cloud" API \(the JSON\)
 4. Analyzing \(in a hex editor\) specific `rbxm` files \(mainly to confirm/disprove theories\)
 
 Research was done over multiple weeks, and this document is a summary of findings.<br/>
@@ -33,7 +33,7 @@ suggests its a lot simpler than that.
 
 ## What was discovered:
 `UnionOperation`s are stored in an interesting, but insanely easy to replicate way.<br/>
-Each `UnionOperation` *if its uploaded, whether as part of a place or model* has a hidden `AssetId`<br/>
+Each `UnionOperation` *if its uploaded, whether as part of a place or model* has a hidden `AssetId`/`Content`<br/>
 property that points to a `PartOperationAsset`, with 2 sets of data:
 1. `MeshData` \(A **BinaryString** containing XOR encrypted `CSGMDL` data \{*irrelavent to reconstruction*\}\)<br/>
 2. `ChildData` \(***URIKA!*** An **RBXM  blob** containing all of the `BasePart`s used to make the mesh\)<br/>
@@ -77,26 +77,28 @@ by averaging the positions of all the `BasePart`s used to create it, or make a t
 the center of its bounding box *as shown below*.<br/>
 
 ```lua
-function centerUnionPivot(union,parent)
-    local tempModel = Instance.new("Model");
-    union.Parent = tempModel;
-    tempModel.PrimaryPart = union;
-    local boxCFrame,_=tempModel:GetBoundingBox();
-    local centeredPart=Instance.new("Part",parent);
-    centeredPart.Size=Vector3.new(0.001,0.001,0.001);
+local pivotFuncs={
+    ["UnionOperation"]=function(union:UnionOperation,options:UnionOptions,centeredPart:BasePart):UnionOperation
+        return centeredPart:UnionAsync({union},options.CollisionFidelity,options.RenderFidelity);
+    end,
+    ["PartOperation"]=function(union:PartOperation,options:UnionOptions,centeredPart:BasePart):PartOperation
+        union:SubstituteGeometry(geometryService:UnionAsync(centeredPart,{union},options)[1]);
+        return union;
+    end,
+};
+local function centerUnionPivot(union:PartOperation|UnionOperation,options:UnionOptions,parent:Model)
+    local model=Instance_new("Model");
+    union.Parent=model;
+    model.PrimaryPart=union;
+    local boxCFrame,_=model:GetBoundingBox();
+    local centeredPart=Instance_new("Part");
+    centeredPart.Size=Vector3_new(0.001,0.001,0.001);
     centeredPart.CFrame=boxCFrame;
     centeredPart.Anchored=union.Anchored;
     centeredPart.Transparency=1;
     centeredPart.CanCollide=false;
-    local new;
-    if union:IsA("UnionOperation") then
-        new=centeredPart:UnionAsync({union},options.CollisionFidelity,options.RenderFidelity);
-    elseif union:IsA("PartOperation") then
-        new=Services.GeometryService:UnionAsync(centeredPart,{union},options)[1];
-    end;
-    union:SubstituteGeometry(new);
-    new:Destroy();
-    union.Parent=parent;
+    centeredPart.Parent=parent;
+    return pivotFuncs[union.ClassName](union,options,centeredPart);
 end;
 ```
 This is not perfect, but it will get you close enough for most use cases. <br/>
@@ -158,121 +160,74 @@ you now can reliably create `UnionOperation`s from their RBXM/RBXMX data.
 *note: the below code is a snippet from my implementation of this, which you can find at [UnionOperation.lua](https://github.com/Captian-obvious/Insert-Cloud-Reborn/blob/master/Module/Dependancies/UnionOperation.lua) on the repo*
 
 ```lua
-function mod:applyChildData(childData,isIntersection)
-    local suc,res=pcall(function()
-        local response=Services.HttpService:RequestAsync({
-            Url=parseUrl,
-            Method="POST",
-            Headers={
-                ["Accept"]="application/json",
-            },
-            Body=childData,
-        });
-        if response.Success then
-            return self.modules.json.decode(response.Body);
-        else
-            return error("Could not fetch. Request Error: "..response.StatusMessage.." ("..tostring(response.StatusCode)..")\nWhat went wrong:\n"..response.Body);
-        end;
-    end);
+function mod:applyChildData(childData:string,options:UnionOptions,isIntersection:boolean)
+    local suc,model=pcall(parse,childData);
     if not suc then
-        warn("Failed to get data: "..res);
-    else
-        print_if_debug(res);
-        local replicated=Services.ReplicatedStorage;
-        local loadFolder=replicated:FindFirstChild("UnionOperationLoadCache") or Instance.new("Folder",replicated);
-        loadFolder.Name="UnionOperationLoadCache";
-        local model=self.modules.modelAssembler:buildAsset({modelData=res},loadFolder);
-        local tocheck=model:GetDescendants();
-        for i=1,#tocheck do
-            local inst=tocheck[i];
-            if inst:IsA("BaseScript") then
-                inst:Destroy();
-                warn("Union ChildData attempted to include a script: ", inst:GetFullName());
-            end;
-        end;
-        local function reconstruct(model:Model)
-            local partToAttachTo=nil;
-            local theparts=model:GetChildren();
-            local negativeParts={};
-            local parts={};
-            if #theparts<1 then
-                warn("Model has no children to union.");
-                return nil;
-            end;
-            partToAttachTo=theparts[1];
-            if partToAttachTo:GetAttribute("IsNegateOperation") then --fix orientation issues
-                print_if_debug("found");
-                table.insert(negativeParts,partToAttachTo);
-                local old=partToAttachTo;
-                partToAttachTo=Instance.new("Part");
-                partToAttachTo.Size=Vector3.new(0.001,0.001,0.001);
-                partToAttachTo.Position=old.Position
-                partToAttachTo.Anchored=old.Anchored;
+        warn("Parse Failed: "..model);
+        return nil;
+    end;
+    local partToAttachTo=nil;
+    local theparts=model:GetChildren();
+    local negativeParts={};
+    local parts={};
+    local partslen=#theparts;
+    if partslen<1 then
+        warn("Model has no children to union.");
+        model:Destroy();
+        return nil;
+    end;
+    partToAttachTo=theparts[1];
+    if partToAttachTo:GetAttribute("IsNegateOperation") then --fix orientation issues
+        table_insert(negativeParts,partToAttachTo);
+        for i=2,partslen do
+            local v=theparts[i];
+            if not v:GetAttribute("IsNegateOperation") then
+                partToAttachTo=Instance_new("Part");
+                partToAttachTo.Size=Vector3_new(0.001,0.001,0.001);
+                partToAttachTo.Position=v.Position;
+                partToAttachTo.Anchored=v.Anchored;
                 partToAttachTo.Transparency=1;
                 partToAttachTo.CanCollide=false;
                 partToAttachTo.Name="UnionBasePart";
                 partToAttachTo.Parent=model;
+                break;
             end;
-            local toConnect=model:GetChildren();
-            for i=1,#toConnect do
-                v=toConnect[i];
-                if v:IsA("BasePart") and v~=partToAttachTo then
-                    if v:GetAttribute("IsNegateOperation") then
-                        print_if_debug("found");
-                        table.insert(negativeParts,v);
-                    else
-                        table.insert(parts,v);
-                    end;
-                end;
+        end;
+    end;
+    for i=1,partslen do
+        local v=theparts[i];
+        if v:IsA("BasePart") and v~=partToAttachTo then
+            if v:GetAttribute("IsNegateOperation") then
+                table_insert(negativeParts,v);
+            else
+                table_insert(parts,v);
             end;
-            local old=partToAttachTo;
-            local suc,Union=pcall(function()
-                if isIntersection then
-                    partToAttachTo=partToAttachTo:IntersectAsync(parts,Enum.CollisionFidelity.Default,Enum.RenderFidelity.Precise);
-                    partToAttachTo.Parent=loadFolder;
-                    partToAttachTo=old:IntersectAsync({partToAttachTo},Enum.CollisionFidelity.Default,Enum.RenderFidelity.Precise); -- this is odd but fixes the problems
-                    partToAttachTo.Parent=loadFolder;
-                    partToAttachTo:SetAttribute("IsNegateOperation", old:GetAttribute("IsNegateOperation"));
-                    centerUnionPivot(partToAttachTo,partToAttachTo.Parent);
-                    old:Destroy();
-                    return partToAttachTo;
-                end;
-                print_if_debug(parts);
-                partToAttachTo=partToAttachTo:UnionAsync(parts,Enum.CollisionFidelity.Default,Enum.RenderFidelity.Precise);
-                partToAttachTo.Parent=model;
-                partToAttachTo:SetAttribute("IsNegateOperation", old:GetAttribute("IsNegateOperation"));
-                old:Destroy();
+        end;
+    end;
+    local old=partToAttachTo;
+    local collisionFidelity=options.CollisionFidelity;
+    local renderFidelity=options.RenderFidelity;
+    local suc,Union=pcall(function()
+        if isIntersection then
+            partToAttachTo=partToAttachTo:IntersectAsync(parts);
+            partToAttachTo.Parent=model;
+            return old:IntersectAsync({partToAttachTo},collisionFidelity,renderFidelity); -- this is odd but fixes the problems
+        else
+            partToAttachTo=partToAttachTo:UnionAsync(parts,collisionFidelity,renderFidelity);
+            if #negativeParts~=0 then
                 old=partToAttachTo;
-                print_if_debug(negativeParts);
-                if #negativeParts~=0 then
-                    partToAttachTo=partToAttachTo:SubtractAsync(negativeParts,Enum.CollisionFidelity.Default,Enum.RenderFidelity.Precise);
-                    partToAttachTo.Parent=loadFolder;
-                    partToAttachTo:SetAttribute("IsNegateOperation", old:GetAttribute("IsNegateOperation"));
-                    old:Destroy();
-                end;
-                centerUnionPivot(partToAttachTo,partToAttachTo.Parent);
-                return partToAttachTo;
-            end);
-            if not suc then
-                warn("Union operation failed: "..tostring(Union));
-                return nil;
+                partToAttachTo.Parent=model;
+                partToAttachTo=partToAttachTo:SubtractAsync(negativeParts,collisionFidelity,renderFidelity);
             end;
-            for i=1,#toConnect do
-                v=toConnect[i];
-                if v:IsA("BasePart") and v~=partToAttachTo then
-                    v:Destroy();
-                end;
-            end;
-            if not Union then
-                warn("Union operation failed: No part was returned.");
-                return nil;
-            end;
-            partToAttachTo.Parent=loadFolder;
-            model:Destroy();
             return partToAttachTo;
         end;
-        return reconstruct(model);
+    end);
+    model:Destroy();
+    if not suc then
+        warn("Union operation failed: "..tostring(Union));
+        return nil;
     end;
+    return Union;
 end;
 ```
 
