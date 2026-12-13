@@ -80,9 +80,9 @@ local function colorFunc(propType,value)
                 return BrickColor_new(value);
             end;
         elseif propType=="color3" then
-            return Color3_new(unpack(value));
+            return Color3_new(table_unpack(value));
         elseif propType=="rgbc3" then
-            return Color3_fromRGB(unpack(value));
+            return Color3_fromRGB(table_unpack(value));
         end;
     elseif propType=="brickcolor" then
         return BrickColor_new("Medium stone grey");
@@ -92,9 +92,9 @@ end;
 local function vector3Func(propType,value)
     if value and #value==3 then
         if propType=="vector3int16" then
-            return Vector3int16.new(unpack(value));
+            return Vector3int16.new(table_unpack(value));
         elseif propType=="vector3" then
-            return Vector3_new(unpack(value));
+            return Vector3_new(table_unpack(value));
         end
     elseif propType=="vector3int16" then
         return Vector3int16.new();
@@ -144,16 +144,16 @@ local propertyTypes={
         local pos=value.position.vector3 or {0,0,0};
         local rot=value.rotation;
         if pos and rot and #rot==9 then
-            local x,y,z=unpack(pos);
-            return CFrame_new(x,y,z,unpack(rot));
+            local x,y,z=table_unpack(pos);
+            return CFrame_new(x,y,z,table_unpack(rot));
         elseif pos then
-            return CFrame_new(Vector3_new(unpack(pos)));
+            return CFrame_new(Vector3_new(table_unpack(pos)));
         end;
         return CFrame_new();
     end,
     ["qcframe"]=function(typed,value,refs)
         if not value or #value~=7 then return CFrame_new(); end;
-        return CFrame_new(unpack(value));
+        return CFrame_new(table_unpack(value));
     end,
     ["vector3int16"]=function(typed,value,refs)
         return vector3Func(typed,value)
@@ -163,7 +163,7 @@ local propertyTypes={
     end,
     ["vector2"]=function(typed,value,refs)
         if value and #value==2 then
-            return Vector2.new(unpack(value));
+            return Vector2.new(table_unpack(value));
         end;
         return Vector2.new(); 
     end,
@@ -171,7 +171,7 @@ local propertyTypes={
         if value and value.scale and value.offset then
             return UDim.new(value.scale,value.offset)
         elseif value and #value==2 then --backwards compatibility to python parser
-            return UDim.new(unpack(value));
+            return UDim.new(table_unpack(value));
         end;
         return UDim.new();
     end,
@@ -234,13 +234,13 @@ local propertyTypes={
     end,
     ["phys"]=function(typed,value,refs)
         if value and #value==6 then
-            return PhysicalProperties_new(unpack(value)); --no breakage from format changes GRRRR
+            return PhysicalProperties_new(table_unpack(value)); --no breakage from format changes GRRRR
         end;
         return nil;
     end,
     ["physprops"]=function(typed,value,refs)
         if value and #value==6 then
-            return PhysicalProperties_new(unpack(value)); --no breakage from format changes GRRRR
+            return PhysicalProperties_new(table_unpack(value)); --no breakage from format changes GRRRR
         end;
         return nil;
     end,
@@ -542,9 +542,12 @@ function buildAsset(data,assetIdParsed,rootParent,loadSettings)
     };
     local instances={};
     local hierarcy={{parent,data.tree}};
-    while #hierarcy>0 do
-        local parent,tree=table_unpack(hierarcy[#hierarcy]);
-        hierarcy[#hierarcy]=nil;
+    local len=1;
+    local instanceCount=0;
+    while len>0 do
+        local parent,tree=table_unpack(hierarcy[len]);
+        hierarcy[len]=nil;
+        len-=1;
         for i=1,#tree do
             local inst=tree[i];
             local classname=inst.ClassName;
@@ -560,9 +563,11 @@ function buildAsset(data,assetIdParsed,rootParent,loadSettings)
                 end;
                 if instance then
                     refs[inst.Ref]=instance;
-                    instances[#instances+1]={instance,props,inst.attributes};
+                    instanceCount+=1;
+                    instances[instanceCount]={instance,props,inst.attributes};
                     if #children>0 then
-                        hierarcy[#hierarcy+1]={instance,children};
+                        len+=1;
+                        hierarcy[len]={instance,children};
                     end;
                     instance.Parent=parent;
                 end;
@@ -570,7 +575,7 @@ function buildAsset(data,assetIdParsed,rootParent,loadSettings)
         end;
     end;
     promise.waitForWorkers(workers);
-    for i=1,#instances do
+    for i=1,instanceCount do
         local obj,props,attrs=table_unpack(instances[i]);
         for propName, prop in props do
             pcall(initProp,obj,propName,prop,refs,loadSettings);
@@ -584,7 +589,7 @@ function buildAsset(data,assetIdParsed,rootParent,loadSettings)
     return parent;
 end;
 --[[ Creates a Script or LocalScript --]]
-function mod.newScript(isLocal:boolean,sandboxType:string)
+function mod.newScript(isLocal,sandboxType)
     local currentType = sandboxType or (Configuration.Sandboxed and "Sandbox" or "Normal");
     if isLocal then
         return templateCache[currentType]["LocalScript"]:Clone();
