@@ -26,6 +26,7 @@ local Instance_new=Instance.new;
 local PhysicalProperties_new=PhysicalProperties.new;
 local CFrame_new=CFrame.new;
 local Vector3_new=Vector3.new;
+local Vector2_new=Vector2.new;
 local math_max=math.max;
 local Font_new=Font.new;
 local BrickColor_new=BrickColor.new;
@@ -38,6 +39,8 @@ local b64_decode=b64.decode;
 local b64_encode=b64.encode;
 local spawnWorker=promise.spawnWorker;
 local spawnWorkerDeferred=promise.spawnWorkerDeferred;
+local createPool=promise.createPool;
+local waitForWorkers=promise.waitForWorkers;
 local InstanceNewMeshPartRef=Instance_new("MeshPart");
 local Debug=false;
 local isInitialized=false;
@@ -90,7 +93,7 @@ local function colorFunc(propType,value)
     return Color3_new();
 end;
 local function vector3Func(propType,value)
-    if value and #value==3 then
+    if value then
         if propType=="vector3int16" then
             return Vector3int16.new(table_unpack(value));
         elseif propType=="vector3" then
@@ -101,21 +104,9 @@ local function vector3Func(propType,value)
     end;
     return Vector3_new(); 
 end;
-local function resolveEnum(enum:Enum,int:number)
-    --local cache=resolvedEnums[enum];
-    --if not cache then
-    --    cache={};
-    --    resolvedEnums[enum]=cache;
-    --end;
-    --if cache[int] then
-    --    return cache[int];
-    --end;
-    return enum:FromValue(int);
-end;
 local propertyTypes={
     -- things that need additonal parsing go here
     ["string"]=function(typed,value,refs,encoded)
-        if encoded==nil then encoded=false end;
         if encoded then
             return b64_decode(value);
         else
@@ -136,23 +127,16 @@ local propertyTypes={
     ["sharedstr"]=function(typed,value,refs)
         return b64_decode(value);
     end,
-    ["enum"]=function(typed,value,refs,propName,classInstance)
-        if not classInstance then return nil; end;
-        return resolveEnum(classInstance[propName].EnumType,value);
-    end,
     ["cframe"]=function(typed,value,refs)
         local pos=value.position.vector3 or {0,0,0};
         local rot=value.rotation;
-        if pos and rot and #rot==9 then
-            local x,y,z=table_unpack(pos);
+        local x,y,z=table_unpack(pos);
+        if rot then
             return CFrame_new(x,y,z,table_unpack(rot));
-        elseif pos then
-            return CFrame_new(Vector3_new(table_unpack(pos)));
         end;
-        return CFrame_new();
+        return CFrame_new(x,y,z);
     end,
     ["qcframe"]=function(typed,value,refs)
-        if not value or #value~=7 then return CFrame_new(); end;
         return CFrame_new(table_unpack(value));
     end,
     ["vector3int16"]=function(typed,value,refs)
@@ -162,69 +146,39 @@ local propertyTypes={
         return vector3Func(typed,value) 
     end,
     ["vector2"]=function(typed,value,refs)
-        if value and #value==2 then
-            return Vector2.new(table_unpack(value));
-        end;
-        return Vector2.new(); 
+        return Vector2_new(table_unpack(value));
     end,
     ["udim"]=function(typed,value,refs)
-        if value and value.scale and value.offset then
-            return UDim.new(value.scale,value.offset)
-        elseif value and #value==2 then --backwards compatibility to python parser
-            return UDim.new(table_unpack(value));
-        end;
-        return UDim.new();
+        return UDim.new(value.scale,value.offset);
     end,
     ["udim2"]=function(typed,value,refs)
-        if value and value.x and value.y then
-            local x = value.x;
-            local y = value.y;
-            if typeof(x)=="table" and x.scale and x.offset and typeof(y)=="table" and  y.scale and y.offset then 
-                return UDim2.new(x.scale,x.offset,y.scale,y.offset);
-            elseif typeof(x)=="table" and #x==2 and typeof(y)=="table" and  #y==2 then --backwards compatibility to python parser
-                return UDim2.new(x[1],x[2],y[1],y[2]);
-            end;
-        end;
-        return UDim2.new();
+        local x = value.x;
+        local y = value.y;
+        return UDim2.new(x.scale,x.offset,y.scale,y.offset);
     end,
     ["brickcolor"]=function(typed,value,refs)
         return colorFunc(typed,value);
     end,
     ["numberrange"]=function(typed,value,refs)
-        if value and #value==2 then
-            return NumberRange.new(value[1],value[2]);
-        end;
-        return NumberRange.new(1); 
+        return NumberRange.new(table_unpack(value));
     end,
     ["numbersequence"]=function(typed,value,refs)
-        if value then
-            local keypoints={};
-            for _,kp in pairs(value) do
-                local nskp=kp.nskp;
-                if nskp and typeof(nskp)=="table" and #nskp==3 then
-                    table_insert(keypoints,NumberSequenceKeypoint.new(nskp[1],nskp[2],nskp[3]))
-                end;
-            end;
-            return NumberSequence.new(keypoints);
+        if not value then return NumberSequence.new(0) end;
+        local keypoints={};
+        for i=1,#value do
+            local nskp=value[i].nskp;
+            table_insert(keypoints,NumberSequenceKeypoint.new(nskp[1],nskp[2],nskp[3]))
         end;
-        return NumberSequence.new(1);
+        return NumberSequence.new(keypoints);
     end,
     ["colorsequence"]=function(typed,value,refs)
-        if value then
-            local keypoints={};
-            for _,kp in pairs(value) do
-                local cskp=kp.cskp;
-                if cskp and typeof(cskp)=="table" then
-                    table_insert(keypoints,ColorSequenceKeypoint.new(cskp.t,colorFunc("color3",cskp.color3)));
-                end;
-            end;
-            if #keypoints==0 then
-                table_insert(keypoints,ColorSequenceKeypoint.new(0,Color3.new(1,1,1)));
-                table_insert(keypoints,ColorSequenceKeypoint.new(1,Color3.new(1,1,1)));
-            end;
-            return ColorSequence.new(keypoints);
+        if not value then return ColorSequence.new(Color3.new(1,1,1)) end;
+        local keypoints={};
+        for i=1,#value do
+            local cskp=value[i].cskp;
+            table_insert(keypoints,ColorSequenceKeypoint.new(cskp.t,colorFunc("color3",cskp.color3)));
         end;
-        return ColorSequence.new(Color3.new(1,1,1));
+        return ColorSequence.new(keypoints);
     end,
     ["rgbc3"]=function(typed,value,refs)
         return colorFunc(typed,value);
@@ -233,66 +187,52 @@ local propertyTypes={
         return colorFunc(typed,value);
     end,
     ["phys"]=function(typed,value,refs)
-        if value and #value==6 then
-            return PhysicalProperties_new(table_unpack(value)); --no breakage from format changes GRRRR
-        end;
-        return nil;
+        return PhysicalProperties_new(table_unpack(value));
     end,
     ["physprops"]=function(typed,value,refs)
-        if value and #value==6 then
-            return PhysicalProperties_new(table_unpack(value)); --no breakage from format changes GRRRR
-        end;
-        return nil;
+        return PhysicalProperties_new(table_unpack(value));
     end,
     ["font"]=function(typed,value,refs)
         if value and typeof(value) == "table" then
             local family = value.family or "rbxasset://fonts/families/LegacySerif.json";
             local weight = value.weight or 400;
             local style = value.style or 0;
-            return Font_new(family,resolveEnum(Enum.FontWeight,weight),resolveEnum(Enum.FontStyle,style));
+            return Font_new(family,Enum.FontWeight:FromValue(weight),Enum.FontStyle:FromValue(style));
         end;
         return Font_new("rbxasset://fonts/families/LegacySerif.json");
     end,
     ["rect"]=function(typed,value,refs)
-        if typeof(value)~="table" then return Rect.new() end;
-        if not value.pos1 or not value.pos2 then return Rect.new() end;
-        if typeof(value.pos1)~="table" or typeof(value.pos2)~="table" then return Rect.new() end;
-        if #value.pos1<2 or #value.pos2<2 then return Rect.new() end;
+        if not value.pos1 or not value.pos2 or typeof(value.pos1)~="table" or typeof(value.pos2)~="table" then return Rect.new() end;
         return Rect.new(value.pos1[1],value.pos1[2],value.pos2[1],value.pos2[2]);
     end,
     ["ref"]=function(typed,value,refs)
         return refs[value];
     end,
 };
-local function compileValue(prop,val,refs,class)
+local function compileValue(prop,val,refs)
     local value=val.value;
     local typed=val.type;
     local compile=propertyTypes[typed];
     if compile then
         if typed=="string" then -- str? sir stir
             return compile(typed,value,refs,val.enc);
-        elseif typed=="enum" then
-            return compile(typed,value,refs,prop,class);
         elseif typed=="content" then
             return compile(typed,value,refs,val.ctyp);
         end;
         return compile(typed,value,refs);
     end;
-    if value~=nil then
-        return value;
-    end;
-    return nil;
+    return value;
 end;
 local function compileFidelities(prop)
     local colfidelity,rendfidelity,fluidFidelity=Enum.CollisionFidelity.Default,Enum.RenderFidelity.Automatic,Enum.FluidFidelity.Automatic;
     if prop.CollisionFidelity then
-        colfidelity=resolveEnum(Enum.CollisionFidelity,prop.CollisionFidelity.value) or Enum.CollisionFidelity.Default;
+        colfidelity=Enum.CollisionFidelity:FromValue(prop.CollisionFidelity.value) or colfidelity;
     end;
     if prop.RenderFidelity then
-        rendfidelity=resolveEnum(Enum.RenderFidelity,prop.RenderFidelity.value) or Enum.RenderFidelity.Automatic;
+        rendfidelity=Enum.RenderFidelity:FromValue(prop.RenderFidelity.value) or rendfidelity;
     end;
     if prop.FluidFidelity then
-        fluidFidelity=resolveEnum(Enum.FluidFidelity,prop.FluidFidelity.value) or Enum.FluidFidelity.Automatic;
+        fluidFidelity=Enum.FluidFidelity:FromValue(prop.FluidFidelity.value) or fluidFidelity;
     end;
     return colfidelity,rendfidelity,fluidFidelity;
 end;
@@ -316,10 +256,10 @@ local function InstantiateSolidModel(class_name,inst,prop,refs,loadSettings,work
         elseif (prop.AssetId~=nil and string_len(prop.AssetId.value)>0) then --priority 2
             model=union:applyAssetId(prop.AssetId.value,options,isIntersection);
         elseif (prop.AssetData~=nil and string_len(prop.AssetData.value)>0) then
-            model=union:applyAssetData(compileValue("AssetData",prop.AssetData,refs,part),options,isIntersection);
+            model=union:applyAssetData(compileValue("AssetData",prop.AssetData,refs),options,isIntersection);
         else
-            local childData=(prop.ChildData~=nil and string_len(prop.ChildData.value)>0) and compileValue("ChildData",prop.ChildData,refs,part) or nil;
-            local childData2=(prop.ChildData2~=nil and string_len(prop.ChildData2.value)>0) and compileValue("ChildData2",prop.ChildData2,refs,part) or nil;
+            local childData=(prop.ChildData~=nil and string_len(prop.ChildData.value)>0) and compileValue("ChildData",prop.ChildData,refs) or nil;
+            local childData2=(prop.ChildData2~=nil and string_len(prop.ChildData2.value)>0) and compileValue("ChildData2",prop.ChildData2,refs) or nil;
             local data=(childData2~=nil) and childData2 or childData;
             if not data then return end;
             model=union:applyChildData(data,options,isIntersection);
@@ -372,44 +312,41 @@ local class_initializers={
         if loadSettings.PreciseMeshParts then
             --meshPart:SetAttribute("MeshId",meshId);
             --meshPart:SetAttribute("TextureId",textureId);
-            local isLocal=string_match(meshId,"^rbxasset://");
-            local idVal=string_match(meshId,"(%d+)$");
-            if not idVal and not isLocal then
-                warn("Failed to generate MeshPart with asset location \""..meshId.."\" due to error: ID is not a number or local asset.")
-                return meshPart;
-            end;
-            local cacheName;
-            if isLocal then
-                local localfilekey,_=string_gsub(meshId,"[^%w]", "_");
-                cacheName="Mesh_"..localfilekey;
-            else
-                cacheName="Mesh_"..idVal;
-            end;
-            local findCache=meshCache[cacheName];
-            local isAssetLoading=loadingMeshes[meshId];
+            local findCache=meshCache[meshId];
             if findCache~=nil then
                 meshPart:ApplyMesh(findCache);
-            elseif isAssetLoading then
-                while loadingMeshes[meshId] do
-                    task_wait();
-                end;
-                findCache=meshCache[cacheName];
-                if findCache~=nil then
-                    meshPart:ApplyMesh(findCache);
-                end;
             else
                 spawnWorker(workers,function()
-                    loadingMeshes[meshId]=true;
-                    local colfidelity,rendfidelity,_=compileFidelities(prop);
-                    local suc,new=pcall(insertService.CreateMeshPartAsync,insertService,meshId,colfidelity,rendfidelity);
-                    loadingMeshes[meshId]=nil;
-                    if not suc then
-                        warn("Failed to generate MeshPart with asset location \""..meshId.."\" due to error: "..tostring(new));
+                    local ready = meshCache[meshId];
+                    if ready then
+                        meshPart:ApplyMesh(ready);
                         return;
                     end;
-                    meshPart:ApplyMesh(new);
-                    meshCache[cacheName]=meshPart:Clone();
-                    new:Destroy();
+                    local pending = loadingMeshes[meshId];
+                    if pending then
+                        pending.Event:Wait()
+                        local cached = meshCache[meshId];
+                        if cached then
+                            meshPart:ApplyMesh(cached);
+                        end;
+                        return;
+                    end;
+                    local signal=Instance_new("BindableEvent");
+                    loadingMeshes[meshId]=signal;
+                    local ok,err=pcall(function()
+                        local col, render = compileFidelities(prop);
+                        local result=insertService:CreateMeshPartAsync(meshId,col,render);
+                        meshCache[meshId]=result;
+                        meshPart:ApplyMesh(result);
+                    end);
+                    loadingMeshes[meshId] = nil;
+                    signal:Fire();
+                    task.defer(function()
+                        signal:Destroy()
+                    end);
+                    if not ok then
+                        warn("Mesh unavailable", meshId, err);
+                    end;
                 end);
             end;
             meshPart.TextureID=textureId;
@@ -417,8 +354,8 @@ local class_initializers={
         end;
         meshPart:Destroy();
         meshPart=Instance_new("Part");
-        local InitialSize=compileValue("InitializeSize",prop.InitialSize,refs,class_name);
-        local OrigSize=compileValue("Size",prop.size,refs,class_name);
+        local InitialSize=compileValue("InitializeSize",prop.InitialSize,refs);
+        local OrigSize=compileValue("Size",prop.size,refs);
         -- everything else is applied during the properties step so we just need to set up the mesh
         local mesh=Instance_new("SpecialMesh");
         mesh.MeshType=Enum.MeshType.FileMesh;
@@ -497,15 +434,15 @@ local function initProp(obj,propName,prop,refs,loadSettings)
     propName=propRemappings[propName] or propName; --some properties dont have the name they have ingame, we fix that here
     local propVal=prop.value;
     if not propSpecials[propName] then
-        obj[propName]=compileValue(propName,prop,refs,obj);
+        obj[propName]=compileValue(propName,prop,refs);
     elseif (propName=="Source") then
-        obj:SetAttribute("Source",compileValue(propName,prop,refs,obj));
+        obj:SetAttribute("Source",compileValue(propName,prop,refs));
     elseif (propName=="Disabled" and propVal==false) then
-        if not Configuration.DisableScripts then
-            obj.Enabled=not propVal;
-        else
-            obj:SetAttribute("IC_Enabled",true);
+        if Configuration.DisableScripts then
+            obj:SetAttribute("IsDisabled",propVal);
+            return;
         end;
+        obj.Disabled=propVal;
     elseif ((propName=="Playing") and propVal) then
         obj:SetAttribute("IC_Playing",propVal);
     elseif (propName=="Locked" and Configuration.UnlockParts) then
@@ -535,11 +472,7 @@ function buildAsset(data,assetIdParsed,rootParent,loadSettings)
     parent.Name=assetIdParsed or "UNNAMED_ASSET";
     local refs={};
     loadSettings=loadSettings or {};
-    local workers:promise.Worker={
-        PendingWorkers={},
-        MaxWorkers=Configuration.MaxChildrenPerFrame,
-        ActiveWorkers=0,
-    };
+    local workers=createPool(Configuration.MaxChildrenPerFrame);
     local instances={};
     local hierarcy={{parent,data.tree}};
     local len=1;
@@ -574,7 +507,7 @@ function buildAsset(data,assetIdParsed,rootParent,loadSettings)
             end;
         end;
     end;
-    promise.waitForWorkers(workers);
+    waitForWorkers(workers);
     for i=1,instanceCount do
         local obj,props,attrs=table_unpack(instances[i]);
         for propName, prop in props do

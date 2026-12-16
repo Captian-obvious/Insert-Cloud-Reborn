@@ -3,12 +3,17 @@ local Configuration={
     Sandboxed=true,
     DisableScripts=true,
     UnlockParts=true,
-    DefaultSettings={
-        AnchorParts=false,
-        PreciseMeshParts=true,
-        FECompatible=false,
-        RemoveDecals=false,
-        RemoveScripts=false,
+    DefaultSettings={ -- arkos ratings on the configs from 0 to 10
+        AnchorParts=false, -- 1/10, 
+        --most parts aireadly have what needs to be anchored or not on enabling this might break models
+        PreciseMeshParts=true, -- 6/10
+        --i mean people who want realistic geomerty might want it to be realistic
+        FECompatible=false, -- 5/10
+        -- dosent even work
+        RemoveDecals=false, -- 1/10
+        --few use cases and i dont know why'd i waant it
+        RemoveScripts=false, -- 4/10
+        --most stuff has scripts but i guess if you only want the build it works
         GridSize=0.0, --no snap by default
         RotationSnap=45.0, -- 45 degrees default
     },
@@ -76,6 +81,22 @@ end;
 local function getDefaultSettings()
     return Configuration.DefaultSettings;
 end;
+local function antideath(instance:Instance,expectedParent:Instance)
+    if not instance then
+        return;
+    end;
+    task.spawn(function()
+        local current=instance:Clone();
+        while current~=nil and current~=expectedParent do
+            current.Parent=expectedParent;
+            local ch,par=current.AncestryChanged:Wait();
+            if par~=expectedParent then
+                if current then current:Destroy() end;
+                current=instance:Clone();
+            end;
+        end;
+    end);
+end;
 local function initCenter(mdl:Model)
     local centercf,modelsize=mdl:GetBoundingBox();
     local cent_part=Instance.new("Part");
@@ -109,7 +130,7 @@ function requestORQueue(url:string|Secret,assetIdString:string,ver:number,apiKey
         end;
     end;
     local suc,res,errInf;
-    while not errInf do
+    while not errInf or #queue>0 do
         suc,res=pcall(function()
             local response=HttpService:RequestAsync({
                 Url=full_url,
@@ -136,6 +157,7 @@ function requestORQueue(url:string|Secret,assetIdString:string,ver:number,apiKey
                     queue[#queue+1]=queueEntry;
                     queueEntry.Fire.Event:Wait();
                     print("Retrying asset " .. assetIdString .. " (Place ID: " .. serverplaceid .. ") in queue.");
+                    return;
                 end;
                 errInf={
                     StatusCode=statusCode,
@@ -212,18 +234,11 @@ function initialize()
     if mod.isInitialized then return end;
     mod.isInitialized=true;
     modelAssembler.initialize(Configuration,mod);
-    local replicatedObjects=script:WaitForChild("ReplicatedStorage"):Clone();
-    replicatedObjects.Parent=ReplicatedStorage;
-    for i,v in pairs(replicatedObjects:GetChildren()) do
-        if ReplicatedStorage:FindFirstChild(v.Name) then
-            ReplicatedStorage:FindFirstChild(v.Name):Destroy();
-        end;
-        v.Parent=ReplicatedStorage;
-        if v:FindFirstChild("MODULE") and v.MODULE:IsA("ObjectValue") then
-            v.MODULE.Value=script;
-        end;
+    local loadstringModule=script:FindFirstChild("Loadstring");
+    if loadstringModule then
+        loadstringModule.MODULE.Value=script;
+        antideath(loadstringModule,ReplicatedStorage);
     end;
-    replicatedObjects:Destroy();
 end;
 --[[
 Initializes the SolidModeling part of the module
@@ -325,13 +340,14 @@ function mod:CompileAsset(model:Model,parent:Instance?)
     modelDefuser:defuseInstances(desc);
     for i=1,#desc do
         local v=desc[i];
-        if (v:IsA("Script") or v:IsA("LocalScript")) and v:GetAttribute("IC_Enabled") then
-            v.Disabled=not v:GetAttribute("IC_Enabled");
+        if (v:IsA("Script") or v:IsA("LocalScript")) and (v:GetAttribute("IsDisabled")==false) then
+            v.Disabled=false;
         elseif v:IsA("Sound") then
             v.Playing=v:GetAttribute("IC_Playing");
         end;
     end;
     local roots=model:GetChildren();
+    model.Parent=parent;
     model:MakeJoints();
     for i=1,#roots do
         roots[i].Parent=parent;

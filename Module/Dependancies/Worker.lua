@@ -6,8 +6,10 @@ local task_defer=task.defer;
 local task_wait=task.wait;
 local table_pack=table.pack;
 local table_unpack=table.unpack;
+local table_remove=table.remove;
 export type Worker={
     PendingWorkers:{thread},
+    PendingWorkerCount:number,
     MaxWorkers:number,
     ActiveWorkers:number,
 };
@@ -15,7 +17,8 @@ local function createWorker(workers:Worker,func,...)
     if workers.MaxWorkers==0 then return end;
     if workers.MaxWorkers>0 then -- if maxWorkers is -1, then there is no maximum
         if workers.ActiveWorkers>=workers.MaxWorkers then
-            workers.PendingWorkers[#workers.PendingWorkers+1]={func,...};
+            workers.PendingWorkerCount=workers.PendingWorkerCount+1;
+            workers.PendingWorkers[workers.PendingWorkerCount]={func,...};
             return "queued";
         end;
     end;
@@ -28,10 +31,17 @@ local function createWorker(workers:Worker,func,...)
             warn("Worker error: "..err);
         end;
     end);
-    
     return "started";
 end;
 
+function module.createPool(maxWorkers:number): Worker
+    return {
+        PendingWorkers={},
+        PendingWorkerCount=0,
+        MaxWorkers=maxWorkers,
+        ActiveWorkers=0,
+    };
+end;
 function module.spawnWorker(workers:Worker,func,...)
     return createWorker(workers,func,...);
 end;
@@ -40,32 +50,23 @@ function module.spawnWorkerDeferred(workers:Worker,func,...)
     return task_defer(createWorker,workers,func,...);
 end;
 
-function module.waitForWorkers(workers:Worker,timelimit) --also handles pending workers
-    timelimit=timelimit or -1; --timelimit=-1 means no timelimit
-    if timelimit==0 then return end;
-    local start=tick();
-    local passed=0;
-    local timedout=false;
-    local interval=0.5;
-    while workers.ActiveWorkers>0 do
-        if timelimit>0 then
-            passed=passed+task_wait(interval);
-            if passed>=timelimit then
-                timedout=true;
-                break;
-            end;
-        else
-            task_wait(interval);
+function module.waitForWorkers(workers: Worker, timelimit:number)
+    timelimit = timelimit or -1;
+    if timelimit == 0 then return end;
+    local passed = 0;
+    local timedout = false;
+    while workers.ActiveWorkers > 0 or workers.PendingWorkerCount > 0 do
+        while workers.PendingWorkerCount > 0 and workers.ActiveWorkers < workers.MaxWorkers do
+            local job =workers.PendingWorkers[workers.PendingWorkerCount];
+            table_remove(workers.PendingWorkers,workers.PendingWorkerCount);
+            workers.PendingWorkerCount = workers.PendingWorkerCount - 1;
+            createWorker(workers, table_unpack(job));
         end;
-        if workers.ActiveWorkers<workers.MaxWorkers and next(workers.PendingWorkers) then
-            local diff=workers.MaxWorkers-workers.ActiveWorkers;
-            for i=1,diff do
-                local new=workers.PendingWorkers[#workers.PendingWorkers];
-                workers.PendingWorkers[#workers.PendingWorkers]=nil;
-                if new then
-                    createWorker(workers,table_unpack(new));
-                end;
-            end;
+        if workers.ActiveWorkers == 0 then break end;
+        passed += task_wait();
+        if timelimit > 0 and passed >= timelimit then
+            timedout = true;
+            break;
         end;
     end;
     return timedout;
