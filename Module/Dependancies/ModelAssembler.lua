@@ -14,6 +14,7 @@ local table_pack=table.pack;
 local table_unpack=table.unpack;
 local task_spawn=task.spawn;
 local task_wait=task.wait;
+local task_defer=task.defer;
 local string_upper=string.upper;
 local string_sub=string.sub;
 local string_gsub=string.gsub;
@@ -62,9 +63,8 @@ local propSpecials={ --properties with special handling (do not apply automatica
     ["Disabled"]=true,
     ["Locked"]=true,
     ["PivotOffset"]=true,
-    ["IsPlaying"]=true,
     ["Playing"]=true,
-    ["Source"]=true
+    ["Source"]=true,
 };
 local mod={};
 local meshCache={};
@@ -72,10 +72,6 @@ local loadingMeshes={};
 local templateCache = {};
 local resolvedEnums = {};
 local Configuration={};
-local function print_if_debug(...)
-    if not Debug then return end;
-    print(...);
-end;
 local function colorFunc(propType,value)
     if value then
         if propType=="brickcolor" then
@@ -231,9 +227,9 @@ local function compileFidelities(prop)
     if prop.RenderFidelity then
         rendfidelity=Enum.RenderFidelity:FromValue(prop.RenderFidelity.value) or rendfidelity;
     end;
-    if prop.FluidFidelity then
-        fluidFidelity=Enum.FluidFidelity:FromValue(prop.FluidFidelity.value) or fluidFidelity;
-    end;
+    --if prop.FluidFidelity then
+    --    fluidFidelity=Enum.FluidFidelity:FromValue(prop.FluidFidelity.value) or fluidFidelity;
+    --end;
     return colfidelity,rendfidelity,fluidFidelity;
 end;
 local function InstantiateSolidModel(class_name,inst,prop,refs,loadSettings,workers)
@@ -243,11 +239,10 @@ local function InstantiateSolidModel(class_name,inst,prop,refs,loadSettings,work
     local tags=inst.tags;
     local isNegative=(class_name=="NegateOperation") or (tags and table_find(tags,"rbxNegated"));
     spawnWorker(workers,function()
-        local colfidelity,rendfidelity,fluidFidelity=compileFidelities(prop);
+        local col,render,fluid=compileFidelities(prop);
         local options={
-            CollisionFidelity=colfidelity,
-            RenderFidelity=rendfidelity,
-            FluidFidelity=fluidFidelity,
+            CollisionFidelity=col,
+            RenderFidelity=render,
             SplitApart=false, --typically unions are not split apart, but this can be changed in the future if needed
         };
         local model;
@@ -257,16 +252,13 @@ local function InstantiateSolidModel(class_name,inst,prop,refs,loadSettings,work
             model=union:applyAssetId(prop.AssetId.value,options,isIntersection);
         elseif (prop.AssetData~=nil and string_len(prop.AssetData.value)>0) then
             model=union:applyAssetData(compileValue("AssetData",prop.AssetData,refs),options,isIntersection);
-        else
-            local childData=(prop.ChildData~=nil and string_len(prop.ChildData.value)>0) and compileValue("ChildData",prop.ChildData,refs) or nil;
-            local childData2=(prop.ChildData2~=nil and string_len(prop.ChildData2.value)>0) and compileValue("ChildData2",prop.ChildData2,refs) or nil;
-            local data=(childData2~=nil) and childData2 or childData;
-            if not data then return end;
-            model=union:applyChildData(data,options,isIntersection);
+        elseif (prop.ChildData2~=nil and string_len(prop.ChildData2.value)>0) then
+            model=union:applyChildData(compileValue("ChildData2",prop.ChildData2,refs),options,isIntersection);
+        elseif (prop.ChildData~=nil and string_len(prop.ChildData.value)>0) then
+            model=union:applyChildData(compileValue("ChildData",prop.ChildData,refs),options,isIntersection);
         end;
         if not model then return end;
         part:SubstituteGeometry(model);
-        model:Destroy();
     end);
     if isNegative then
         part:SetAttribute("IsNegateOperation",true);
@@ -298,23 +290,21 @@ local class_initializers={
         return templateCache[sandbox_type][class_name]:Clone();
     end,
     ["MeshPart"]=function(class_name,inst,prop,refs,loadSettings,workers)
-        local meshPart=InstanceNewMeshPartRef:Clone();
         local midprop=prop.MeshId or prop.MeshID or prop.MeshContent;
         local tidprop=prop.TextureID or prop.TextureId or prop.TextureContent;
         if not midprop then
             warn("Failed to generate MeshPart with asset location \""..tostring(midprop).."\" due to error: MeshId is missing.")
-            return meshPart;
+            return Instance_new("Part");
         end;
         local meshId,textureId=midprop.value,"";
         if tidprop then
             textureId=tidprop.value;
         end;
         if loadSettings.PreciseMeshParts then
-            --meshPart:SetAttribute("MeshId",meshId);
-            --meshPart:SetAttribute("TextureId",textureId);
-            local findCache=meshCache[meshId];
-            if findCache~=nil then
-                meshPart:ApplyMesh(findCache);
+            local meshPart=InstanceNewMeshPartRef:Clone();
+            local ready = meshCache[meshId];
+            if ready then
+                meshPart:ApplyMesh(ready);
             else
                 spawnWorker(workers,function()
                     local ready = meshCache[meshId];
@@ -324,7 +314,7 @@ local class_initializers={
                     end;
                     local pending = loadingMeshes[meshId];
                     if pending then
-                        pending.Event:Wait()
+                        pending.Event:Wait();
                         local cached = meshCache[meshId];
                         if cached then
                             meshPart:ApplyMesh(cached);
@@ -334,8 +324,7 @@ local class_initializers={
                     local signal=Instance_new("BindableEvent");
                     loadingMeshes[meshId]=signal;
                     local ok,err=pcall(function()
-                        local col, render = compileFidelities(prop);
-                        local result=insertService:CreateMeshPartAsync(meshId,col,render);
+                        local result=insertService:CreateMeshPartAsync(meshId,compileFidelities(prop));
                         meshCache[meshId]=result;
                         meshPart:ApplyMesh(result);
                     end);
@@ -349,22 +338,21 @@ local class_initializers={
                     end;
                 end);
             end;
-            meshPart.TextureID=textureId;
+            return meshPart;
+        else --make a part instead since we arent precise mode
+            local meshPart=Instance_new("Part");
+            local InitialSize=compileValue("InitializeSize",prop.InitialSize,refs);
+            local OrigSize=compileValue("Size",prop.size,refs);
+            -- everything else is applied during the properties step so we just need to set up the mesh
+            local mesh=Instance_new("SpecialMesh");
+            mesh.MeshType=Enum.MeshType.FileMesh;
+            mesh.MeshId=meshId;
+            mesh.TextureId=textureId;
+            mesh.Scale=OrigSize/InitialSize;
+            mesh:SetAttribute("initialSize",InitialSize);
+            mesh.Parent=meshPart;
             return meshPart;
         end;
-        meshPart:Destroy();
-        meshPart=Instance_new("Part");
-        local InitialSize=compileValue("InitializeSize",prop.InitialSize,refs);
-        local OrigSize=compileValue("Size",prop.size,refs);
-        -- everything else is applied during the properties step so we just need to set up the mesh
-        local mesh=Instance_new("SpecialMesh");
-        mesh.MeshType=Enum.MeshType.FileMesh;
-        mesh.MeshId=meshId;
-        mesh.TextureId=textureId;
-        mesh.Scale=OrigSize/InitialSize;
-        mesh:SetAttribute("initialSize",InitialSize);
-        mesh.Parent=meshPart;
-        return meshPart;
     end,
     --['WedgePart']=function(class_name,inst,prop,refs,loadSettings)
     --    local part=Instance_new("Part");
@@ -409,7 +397,7 @@ local class_initializers={
         local humanoid=Instance_new("Humanoid");
         local healthprop=prop.Health or prop.Health_XML;
         humanoid.MaxHealth=prop.MaxHealth.value or 100;
-        humanoid.Health=(healthprop~=nil and healthprop.value~=nil) and compileValue("Health",healthprop,refs,class_name) or humanoid.MaxHealth;
+        humanoid.Health=(healthprop~=nil) and compileValue("Health",healthprop,refs,class_name) or humanoid.MaxHealth;
         return humanoid;
     end,
     ["PackageLink"]=function(class_name,inst,prop,refs,loadSettings)
@@ -507,7 +495,9 @@ function buildAsset(data,assetIdParsed,rootParent,loadSettings)
             end;
         end;
     end;
-    waitForWorkers(workers);
+    if workers.ActiveWorkers>0 then
+        waitForWorkers(workers);
+    end;
     for i=1,instanceCount do
         local obj,props,attrs=table_unpack(instances[i]);
         for propName, prop in props do
@@ -515,7 +505,7 @@ function buildAsset(data,assetIdParsed,rootParent,loadSettings)
         end;
         if attrs~=nil then
             for attrName,attr in attrs do
-                pcall(obj.SetAttribute,obj,attrName,compileValue(attrName,attr,refs,obj));
+                pcall(obj.SetAttribute,obj,attrName,compileValue(attrName,attr,refs));
             end;
         end;
     end;

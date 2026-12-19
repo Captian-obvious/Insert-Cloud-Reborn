@@ -3,19 +3,14 @@ local Configuration={
     Sandboxed=true,
     DisableScripts=true,
     UnlockParts=true,
-    DefaultSettings={ -- arkos ratings on the configs from 0 to 10
-        AnchorParts=false, -- 1/10, 
-        --most parts aireadly have what needs to be anchored or not on enabling this might break models
-        PreciseMeshParts=true, -- 6/10
-        --i mean people who want realistic geomerty might want it to be realistic
-        FECompatible=false, -- 5/10
-        -- dosent even work
-        RemoveDecals=false, -- 1/10
-        --few use cases and i dont know why'd i waant it
-        RemoveScripts=false, -- 4/10
-        --most stuff has scripts but i guess if you only want the build it works
-        GridSize=0.0, --no snap by default
-        RotationSnap=45.0, -- 45 degrees default
+    DefaultSettings={
+        AnchorParts=false,
+        PreciseMeshParts=true,
+        FECompatible=false,
+        RemoveDecals=false,
+        RemoveScripts=false,
+        GridSize=0.0,
+        RotationSnap=45.0,
     },
     DefaultParent=workspace,
     DefaultBuildParent=workspace,
@@ -25,8 +20,9 @@ local Configuration={
 };
 local HttpService=game:GetService("HttpService");
 local ReplicatedStorage=game:GetService("ReplicatedStorage");
-local modelAssembler=require(script.Dependancies.ModelAssembler);
-local modelDefuser=require(script.Dependancies.ModelDefuser);
+local Dependancies=script:FindFirstChild("Dependancies");
+local modelAssembler=require(Dependancies:FindFirstChild("ModelAssembler"));
+local modelDefuser=require(Dependancies:FindFirstChild("ModelDefuser"));
 local string_format=string.format;
 local buildAsset=modelAssembler.buildAsset;
 local serverplaceid=game.PlaceId; --server place id
@@ -71,11 +67,6 @@ local function logMsg(msg:LoggerMessage,...): () -> ()
         MessageTypes[msgType](prefix,msg.MessageText,...);
     else
         print(prefix,msg.MessageText); --indentical to info
-    end;
-end;
-local function print_if_debug(...)
-    if Configuration.DebugMode then
-        print(...);
     end;
 end;
 local function getDefaultSettings()
@@ -205,21 +196,23 @@ local function prepareAsset(model:Model,loadSettings)
     local anchorParts = loadSettings.AnchorParts;
     local removeDecals = loadSettings.RemoveDecals;
     local removeScripts = loadSettings.RemoveScripts;
-    local desc=model:GetDescendants();
-    for i=1,#desc do
-        local v=desc[i];
-        if anchorParts and (v:IsA("BasePart")) then
-            v.Anchored=true;
-        elseif removeDecals and (v:IsA("Decal") or v:IsA("Texture")) then
-            v:Destroy();
-        elseif removeScripts and (v:IsA("BaseScript") or v:IsA("ModuleScript")) then
-            v:Destroy();
+    if anchorParts or removeDecals or removeScripts then
+        local desc=model:GetDescendants();
+        for i=1,#desc do
+            local v=desc[i];
+            if anchorParts and (v:IsA("BasePart")) then
+                v.Anchored=true;
+            elseif removeDecals and (v:IsA("Decal") or v:IsA("Texture")) then
+                v:Destroy();
+            elseif removeScripts and (v:IsA("BaseScript") or v:IsA("ModuleScript")) then
+                v:Destroy();
+            end;
         end;
     end;
 end;
 local mod={
     isInitialized=false,
-    _VERSION="9.2.0", --module version
+    _VERSION="9.3.0", --module version
     _DEVELOPERS={
         ["Superduperdev2 (@Superduperbloxer2)"]="Lead Developer (RBXM Parser, LXM modifications, Insert Cloud Module)", -- aka Captian-obvious (Lead Developer)
         ["Fallen (@josejr0322)"]="Loadstring module", -- loadstring provided
@@ -288,9 +281,11 @@ function mod:LoadAssetAsync(url:Secret|string,apiKey:Secret,assetId:number,loadS
     end;
     local model,errinf=fetchAndDecode(assetIdString,ver,apiKey,url,loadSettings,parent);
     if model then
-        if cachingEnabled then
-            insertCloudCache[assetIdString]=model:Clone();
-        end;
+        task.defer(function()
+            if cachingEnabled then
+                insertCloudCache[assetIdString]=model:Clone();
+            end;
+        end);
         prepareAsset(model,loadSettings or getDefaultSettings());
     end;
     return model,errinf;
@@ -414,6 +409,15 @@ function mod:RestartServer(url:string|Secret,apiKey:Secret,reason:string):boolea
     return res;
 end;
 --[[
+Prints the developers of the module to console.
+]]
+function mod:Credits()
+    print("Insert Cloud v"..self._VERSION.." by:");
+    for name,v in pairs(self._DEVELOPERS) do
+        print("-",name, ":", v);
+    end;
+end;
+--[[
 Deprecated, Module initializes itself now
 ]]
 @deprecated
@@ -436,20 +440,6 @@ function mod:LoadAsset(url:string,assetid:number,loadSettings,parent:Instance?,p
     return self:LoadAssetAsync(url,assetid,loadSettings,parent,position,ver);
 end;
 --[[ 
-Deprecated Varient of InsertCloud:CompileAsset()
-]]
-@deprecated
-function mod:compile_asset(model:Model,parent:Instance?)
-    return self:CompileAsset(model,parent)
-end
---[[
-Deprecated Varient of InsertCloud:RestartServer()
-]]
-@deprecated
-function mod:restart_server(url:string,apikey:string,reason:string)
-    return self:RestartServer(url,apikey,reason)
-end
---[[ 
 Deprecated varient of InsertCloud:LoadSolidModel()
 ]]
 @deprecated
@@ -464,20 +454,26 @@ function mod:getDefaultSettings()
     return getDefaultSettings();
 end;
 --[[
-Prints the developers of the module to console.
-]]
-function mod:credits()
-    print("Insert Cloud v"..self._VERSION.." by:");
-    for name,v in pairs(self._DEVELOPERS) do
-        print("-",name, ":", v);
-    end;
-end;
---[[
 Returns the module version
 ]]
+@deprecated
 function mod:getVersion()
     return self._VERSION;
 end;
+--[[ 
+Deprecated Varient of InsertCloud:CompileAsset()
+]]
+@deprecated
+function mod:compile_asset(model:Model,parent:Instance?)
+    return self:CompileAsset(model,parent)
+end
+--[[
+Deprecated Varient of InsertCloud:RestartServer()
+]]
+@deprecated
+function mod:restart_server(url:string,apikey:string,reason:string)
+    return self:RestartServer(url,apikey,reason)
+end
 
 task.spawn(function()
     while task.wait(2) do
